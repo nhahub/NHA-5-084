@@ -1,0 +1,258 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --radius: 0.75rem;
+  --background: #ffffff;
+  --foreground: #723EC3;
+  --card: #ffffff;
+  --card-foreground: #723EC3;
+  --popover: #ffffff;
+  --popover-foreground: #723EC3;
+  --primary: #723EC3;
+  --primary-foreground: #ffffff;
+  --secondary: #F3EDFB;
+  --secondary-foreground: #4C1D95;
+  --muted: #F5F2FA;
+  --muted-foreground: #6B7280;
+  --accent: #F3EDFB;
+  --accent-foreground: #4C1D95;
+  --destructive: #DC2626;
+  --border: #E8E0F4;
+  --input: #E5DFEF;
+  --ring: #723EC3;
+  --chart-1: #723EC3;
+  --chart-2: #8B5CF6;
+  --chart-3: #A78BFA;
+  --chart-4: #C4B5FD;
+  --chart-5: #7C3AED;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #723EC3;
+  --sidebar-primary: #723EC3;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #F3EDFB;
+  --sidebar-accent-foreground: #4C1D95;
+  --sidebar-border: #E8E0F4;
+  --sidebar-ring: #723EC3;
+}
+
+.dark {
+  --background: #1A1424;
+  --foreground: #F3EFFA;
+  --card: #241B33;
+  --card-foreground: #F3EFFA;
+  --popover: #241B33;
+  --popover-foreground: #F3EFFA;
+  --primary: #8B5CF6;
+  --primary-foreground: #ffffff;
+  --secondary: #2E2440;
+  --secondary-foreground: #D8CCF5;
+  --muted: #2A2138;
+  --muted-foreground: #A89BC4;
+  --accent: #2E2440;
+  --accent-foreground: #D8CCF5;
+  --destructive: #F87171;
+  --border: #3A2F4E;
+  --input: #3A2F4E;
+  --ring: #8B5CF6;
+  --chart-1: #8B5CF6;
+  --chart-2: #A78BFA;
+  --chart-3: #C4B5FD;
+  --chart-4: #7C3AED;
+  --chart-5: #6D28D9;
+  --sidebar: #1A1424;
+  --sidebar-foreground: #F3EFFA;
+  --sidebar-primary: #8B5CF6;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #2E2440;
+  --sidebar-accent-foreground: #D8CCF5;
+  --sidebar-border: #3A2F4E;
+  --sidebar-ring: #8B5CF6;
+}
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+}
+
+.report-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.report-table th,
+.report-table td {
+  border: 1px solid var(--border);
+  padding: 6px 9px;
+  font-size: 12px;
+  text-align: right;
+  vertical-align: middle;
+}
+.report-table thead th {
+  background: var(--accent);
+  font-weight: 700;
+}
+.report-table tbody tr:nth-child(even) td {
+  background: var(--muted);
+}
+
+.report-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--card);
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+
+  body.printing-report {
+    background: #fff !important;
+  }
+
+  /* إخفاء صفحة التطبيق كاملة حتى لا تترك صفحات فارغة قبل محتوى التقرير */
+  body.printing-report #root {
+    display: none !important;
+  }
+
+  body.printing-report * {
+    visibility: hidden;
+  }
+  body.printing-report .report-print,
+  body.printing-report .report-print * {
+    visibility: visible;
+    color: #000 !important;
+    border-color: #000 !important;
+  }
+
+  body.printing-report .modal-root {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    z-index: auto !important;
+    padding: 0 !important;
+  }
+  body.printing-report .modal-backdrop {
+    display: none !important;
+  }
+  body.printing-report .modal-scroll {
+    position: static !important;
+    inset: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    width: auto !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  body.printing-report .report-print {
+    position: static !important;
+    inset: auto !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    background: #fff !important;
+    color: #000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-toolbar,
+  body.printing-report .print-toolbar {
+    display: none !important;
+  }
+
+  .report-table th,
+  .report-table td {
+    border: 1px solid #000 !important;
+    padding: 5px 8px;
+    font-size: 11.5px;
+    text-align: right;
+    color: #000 !important;
+    vertical-align: middle;
+  }
+  .report-table thead th {
+    background: #ececec !important;
+    font-size: 11.5px;
+    border-bottom-width: 2px !important;
+  }
+  .report-table tbody tr:nth-child(even) td {
+    background: #f7f7f7 !important;
+  }
+  .report-table thead {
+    display: table-header-group;
+  }
+  .report-table tr {
+    page-break-inside: avoid;
+  }
+  .report-card {
+    border: 1px solid #000 !important;
+    border-radius: 8px !important;
+    padding: 8px 10px !important;
+    background: #fff !important;
+    box-shadow: none !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+    page-break-inside: avoid;
+  }
+  .report-section {
+    page-break-inside: avoid;
+  }
+  .report-avoid {
+    page-break-inside: avoid;
+  }
+}
