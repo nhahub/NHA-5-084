@@ -12,27 +12,27 @@ export function extractBearerToken(req: Request): string | undefined {
   return undefined;
 }
 
-export async function serializeUser(user: User & { branches?: { branchId: number }[] }) {
-  const branches = user.branches ?? (await prisma.userBranch.findMany({ where: { userId: user.id } }));
+export async function serializeUser(user: User) {
   return {
     id: user.id,
     phone: user.phone,
     name: user.name,
     role: user.role,
+    branchId: user.branchId,
+    branchIds: user.branchId == null ? [] : [user.branchId],
     isActive: user.isActive,
-    branchIds: branches.map((b) => b.branchId),
   };
 }
 
 export async function register(req: Request, res: Response): Promise<void> {
-  const { phone, password, name, role, branchIds } = req.body;
+  const { phone, password, name, role, branchId } = req.body;
 
   const exists = await prisma.user.findUnique({ where: { phone } });
   if (exists) throw new AppError(409, 'رقم الهاتف مسجل بالفعل');
 
-  if (branchIds?.length) {
-    const count = await prisma.branch.count({ where: { id: { in: branchIds } } });
-    if (count !== branchIds.length) throw new AppError(400, 'أحد الفروع المختارة غير موجود');
+  if (branchId) {
+    const branch = await prisma.branch.findUnique({ where: { id: branchId } });
+    if (!branch) throw new AppError(400, 'الفرع المختار غير موجود');
   }
 
   const passwordHash = await hashPassword(password);
@@ -42,9 +42,7 @@ export async function register(req: Request, res: Response): Promise<void> {
       passwordHash,
       name,
       role,
-      branches: branchIds?.length
-        ? { create: branchIds.map((branchId: number) => ({ branchId })) }
-        : undefined,
+      branchId,
     },
   });
 
@@ -57,22 +55,24 @@ export async function login(req: Request, res: Response): Promise<void> {
   const { phone, password } = req.body;
 
   const user = await prisma.user.findUnique({ where: { phone } });
-  if (!user || !user.isActive) throw new AppError(401, 'رقم الهاتف أو كلمة المرور غير صحيحة');
+  if (!user) throw new AppError(401, 'رقم الهاتف أو كلمة المرور غير صحيحة');
 
   const valid = await verifyPassword(password, user.passwordHash);
   if (!valid) throw new AppError(401, 'رقم الهاتف أو كلمة المرور غير صحيحة');
+
+  if (user.isActive === false) throw new AppError(403, 'هذا الحساب محظور — تواصل مع المدير');
 
   const accessToken = signAccessToken({
     sub: String(user.id),
     phone: user.phone,
     role: user.role,
     type: 'access',
-    ver: user.tokenVersion,
+    ver: 0,
   });
   const refreshToken = signRefreshToken({
     sub: String(user.id),
     type: 'refresh',
-    ver: user.tokenVersion,
+    ver: 0,
   });
 
   res.json({
@@ -94,21 +94,22 @@ export async function refresh(req: Request, res: Response): Promise<void> {
   }
 
   const user = await prisma.user.findUnique({ where: { id: Number(payload.sub) } });
-  if (!user || !user.isActive || user.tokenVersion !== payload.ver) {
+  if (!user) {
     throw new AppError(401, 'انتهت الجلسة');
   }
+  if (user.isActive === false) throw new AppError(403, 'هذا الحساب محظور — تواصل مع المدير');
 
   const accessToken = signAccessToken({
     sub: String(user.id),
     phone: user.phone,
     role: user.role,
     type: 'access',
-    ver: user.tokenVersion,
+    ver: 0,
   });
   const refreshToken = signRefreshToken({
     sub: String(user.id),
     type: 'refresh',
-    ver: user.tokenVersion,
+    ver: 0,
   });
 
   res.json({

@@ -1,12 +1,13 @@
-export type Role = 'ADMIN' | 'EMPLOYEE'
+export type Role = 'ADMIN' | 'CASHIER' | 'BRANCH_MANAGER' | 'SUPPLIER'
 export type CategoryType = 'ITEM' | 'WORKSHOP' | 'BULLION'
 export type Carat = '925' | '800' | '999' | '700'
-export type PaymentMethod = 'CASH' | 'WALLET' | 'INSTAPAY'
+export type PaymentMethod = 'CASH' | 'CARD' | 'WALLET' | 'TRANSFER'
 
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   CASH: 'نقدي',
   WALLET: 'محفظة',
-  INSTAPAY: 'انستا باي',
+  CARD: 'بطاقة',
+  TRANSFER: 'تحويل',
 }
 
 export interface User {
@@ -26,6 +27,11 @@ export interface Silver {
   totalGrams?: number
   updatedBy?: number | null
   updatedAt?: string
+}
+
+export interface BullionType {
+  id: number
+  name: string
 }
 
 export interface Branch {
@@ -182,6 +188,7 @@ export interface SaleItem {
   id: number
   categoryId: number
   category: { id: number; name: string; categoryType: CategoryType; soldByWeight: boolean }
+  itemType: string | null
   carat: Carat | null
   weightGrams: number
   pricePerGram: number
@@ -190,7 +197,8 @@ export interface SaleItem {
   cost: number
   profit: number
   workshopShare: number | null
-  manufacturer: string | null
+  bullionTypeId: number | null
+  bullionTypeName: string | null
   weightPerBullion: number | null
   bullionCount: number | null
   originalGrams: number | null
@@ -201,10 +209,10 @@ export interface SaleItem {
   systemType: { id: number; name: string; slug: string } | null
 }
 
-export type SaleStatus = 'COMPLETE' | 'RESERVED' | 'RETURNED'
+export type SaleStatus = 'COMPLETED' | 'RESERVED' | 'RETURNED'
 
 export const SALE_STATUS_LABELS: Record<SaleStatus, string> = {
-  COMPLETE: 'مكتملة',
+  COMPLETED: 'مكتملة',
   RESERVED: 'محجوزة',
   RETURNED: 'مرتجعة',
 }
@@ -223,6 +231,7 @@ export interface Sale {
   completedBy: number | null
   editedAt: string | null
   editedBy: number | null
+  editReason: string | null
   customerName: string | null
   customerPhone: string | null
   reservationNote: string | null
@@ -237,7 +246,6 @@ export interface Sale {
 
 export interface PagedSales {
   items: Sale[]
-  completions: Sale[]
   pagination: Pagination & { completionTotal?: number }
 }
 
@@ -267,10 +275,11 @@ export interface PagedScrapPurchases {
   pagination: Pagination
 }
 
-export type ScrapDeliverySource = 'KASR' | 'MEN' | 'WOMEN'
+export type ScrapDeliverySource = 'KASR' | 'SCRAP' | 'MEN' | 'WOMEN'
 
 export const SCRAP_DELIVERY_SOURCE_LABELS: Record<ScrapDeliverySource, string> = {
   KASR: 'كسر',
+  SCRAP: 'كسر',
   MEN: 'رجالي',
   WOMEN: 'حريمي',
 }
@@ -344,6 +353,7 @@ export type ProfitType = 'MEN' | 'WOMEN' | 'KASR'
 export interface ProfitReport {
   totalProfit: number
   byType: Record<ProfitType, number>
+  expenses: { total: number; count: number }
   type: 'all' | ProfitType
   daily: Array<{ date: string } & Record<ProfitType, number> & { total: number }>
 }
@@ -429,6 +439,7 @@ export interface Supplier {
   name: string
   phone: string | null
   address: string | null
+  branchId: number
   invoiceCount: number
   balance: number
   remainingByMethod: Partial<Record<SupplierPaymentMethod, number>>
@@ -440,6 +451,7 @@ export interface SupplierInvoiceItem {
   id: number
   systemTypeId: number
   systemType: { id: number; name: string; slug: string } | null
+  silverType?: SilverSource
   weightGrams: number
   pricePerGram: number
   price: number
@@ -464,9 +476,24 @@ export interface SupplierPayment {
   usdRate: number | null
   silverPricePerGram: number | null
   egpValue: number
+  isAdvance?: boolean
+  remainingBefore?: string | null
+  remainingAfter?: string | null
   note: string | null
   createdAt: string
   user: { id: number; name: string } | null
+}
+
+export interface SupplierInvoiceAdvance {
+  id: number
+  method: SupplierPaymentMethod
+  amount: number
+  silverType: SilverSource | null
+  usdRate: number | null
+  silverPricePerGram: number | null
+  egpValue: number
+  note: string | null
+  createdAt: string
 }
 
 export interface SupplierInvoice {
@@ -487,6 +514,7 @@ export interface SupplierInvoice {
   createdAt: string
   items: SupplierInvoiceItem[]
   terms: SupplierInvoiceTerm[]
+  advances: SupplierInvoiceAdvance[]
   payments: SupplierPayment[]
 }
 
@@ -525,7 +553,6 @@ export const SILVER_LOG_REASON_LABELS: Record<SilverLogReason, string> = {
 export interface ConvertSilverInput {
   weightGrams: number
   toType: 'MEN' | 'WOMEN'
-  pricePerGramKasr: number
   pricePerGramTarget: number
   note?: string
 }
@@ -549,7 +576,8 @@ export interface PagedSilverLog {
 
 export interface BullionStockItem {
   id: number
-  manufacturer: string
+  bullionTypeId: number | null
+  bullionTypeName: string | null
   weightPerBullion: number
   count: number
   totalWeight: number
@@ -564,14 +592,14 @@ export interface BullionStock {
 }
 
 export interface AddBullionInput {
-  manufacturer: string
+  bullionTypeId: number
   weightPerBullion: number
   count: number
 }
 
 export interface BullionTransferInput {
   toBranchId: number
-  items: { manufacturer: string; weightPerBullion: number; count: number }[]
+  items: { bullionTypeId: number; weightPerBullion: number; count: number }[]
 }
 
 export type SaleItemInput =
@@ -587,7 +615,7 @@ export type SaleItemInput =
   | {
       kind: 'BULLION'
       id?: number
-      manufacturer: string
+      bullionTypeId: number
       weightPerBullion: number
       count: number
       pricePerGram: number

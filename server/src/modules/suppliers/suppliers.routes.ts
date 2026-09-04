@@ -2,34 +2,49 @@ import { Router } from 'express';
 import { requireAdmin, requireAuth } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import { asyncHandler } from '../../lib/asyncHandler.js';
+import { createSupplierSchema, paramIdSchema, updateSupplierSchema } from './suppliers.schema.js';
 import {
-  addPaymentSchema,
+  addInvoicePaymentsSchema,
   createInvoiceSchema,
-  createSupplierSchema,
-  listInvoicesQuerySchema,
-  updateSupplierSchema,
-} from './suppliers.schema.js';
+  listInvoicesSchema,
+  paramInvoiceSchema,
+} from './supplier-invoices.schema.js';
 import {
-  addPayment,
-  createInvoice,
   createSupplier,
   deleteSupplier,
-  listSupplierInvoices,
+  getSupplier,
   listSuppliers,
   updateSupplier,
 } from './suppliers.controller.js';
+import {
+  addInvoicePayments,
+  createInvoice,
+  deleteInvoice,
+  getInvoice,
+  listSupplierInvoices,
+} from './supplier-invoices.controller.js';
 
 const router = Router();
 
-// الموردين إدارة أدمن فقط
 router.use(requireAuth, requireAdmin);
 
+// ═══ فواتير الموردين — مسارات محددة قبل /:id ═══
+router.get('/invoices/:invoiceId', validate(paramInvoiceSchema, 'params'), asyncHandler(getInvoice));
+router.delete('/invoices/:invoiceId', validate(paramInvoiceSchema, 'params'), asyncHandler(deleteInvoice));
+router.post(
+  '/invoices/:invoiceId/payments',
+  validate(paramInvoiceSchema, 'params'),
+  validate(addInvoicePaymentsSchema),
+  asyncHandler(addInvoicePayments),
+);
+router.get('/:id/invoices', validate(listInvoicesSchema, 'query'), asyncHandler(listSupplierInvoices));
+router.post('/:id/invoices', validate(createInvoiceSchema), asyncHandler(createInvoice));
+
+// ═══ CRUD الموردين ═══
 router.get('/', asyncHandler(listSuppliers));
 router.post('/', validate(createSupplierSchema), asyncHandler(createSupplier));
-router.patch('/:id', validate(updateSupplierSchema), asyncHandler(updateSupplier));
-router.delete('/:id', asyncHandler(deleteSupplier));
-router.get('/:id/invoices', validate(listInvoicesQuerySchema, 'query'), asyncHandler(listSupplierInvoices));
-router.post('/:id/invoices', validate(createInvoiceSchema), asyncHandler(createInvoice));
-router.post('/invoices/:invoiceId/payments', validate(addPaymentSchema), asyncHandler(addPayment));
+router.get('/:id', validate(paramIdSchema, 'params'), asyncHandler(getSupplier));
+router.patch('/:id', validate(paramIdSchema, 'params'), validate(updateSupplierSchema), asyncHandler(updateSupplier));
+router.delete('/:id', validate(paramIdSchema, 'params'), asyncHandler(deleteSupplier));
 
 export default router;

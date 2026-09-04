@@ -1,132 +1,174 @@
-import { PrismaClient, Role } from '@prisma/client';
+import { PrismaClient, Role, SilverType } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 
 const prisma = new PrismaClient();
 
-const systemTypes = [
-  { name: 'رجالي', slug: 'men' },
-  { name: 'حريمي', slug: 'women' },
-  { name: 'محايد', slug: 'not-specific' },
-] as const;
+const branchesData = [
+  { name: 'مول الهانوفيل', address: 'حي النسيم، الرياض', phone: '0112223344' },
+  { name: 'مول العجمي', address: 'العجمي، الإسكندرية', phone: '033445566' },
+  { name: 'العاشر', address: 'العاشر من رمضان', phone: '015112233' },
+  { name: 'فرع الهايبر', address: 'هايبر وان، الشيخ زايد', phone: '022223344' },
+  { name: 'وسط البلد', address: 'وسط البلد، القاهرة', phone: '022334455' },
+];
 
-const categoriesByType: Record<string, { name: string; slug: string; soldByWeight: boolean }[]> = {
-  men: [
-    { name: 'سلاسل', slug: 'chains', soldByWeight: true },
-    { name: 'خواتم', slug: 'rings', soldByWeight: true },
-    { name: 'انسيالات', slug: 'insials', soldByWeight: true },
-    { name: 'دبل', slug: 'doubles', soldByWeight: true },
-    { name: 'اساور', slug: 'bracelets', soldByWeight: true },
-    { name: 'دلايات', slug: 'pendants', soldByWeight: true },
-  ],
-  women: [
-    { name: 'سلاسل', slug: 'chains', soldByWeight: true },
-    { name: 'خواتم', slug: 'rings', soldByWeight: true },
-    { name: 'انسيالات', slug: 'insials', soldByWeight: true },
-    { name: 'دبل', slug: 'doubles', soldByWeight: true },
-    { name: 'اساور', slug: 'bracelets', soldByWeight: true },
-    { name: 'دلايات', slug: 'pendants', soldByWeight: true },
-    { name: 'بيرسنج', slug: 'piercing', soldByWeight: false },
-    { name: 'حلقان', slug: 'earrings', soldByWeight: true },
-  ],
-  'not-specific': [{ name: 'ماديليات', slug: 'materials', soldByWeight: true }],
+const SILVER_TYPES = [SilverType.MEN, SilverType.WOMEN, SilverType.SCRAP, SilverType.BULLION];
+const MIN_STOCK: Record<SilverType, number> = {
+  [SilverType.MEN]: 1000,
+  [SilverType.WOMEN]: 1000,
+  [SilverType.SCRAP]: 500,
+  [SilverType.BULLION]: 200,
 };
 
-const workshopCategories = [
-  { name: 'تضييق دبلة', slug: 'ring-sizing' },
-  { name: 'فك لحام', slug: 'unweld' },
-  { name: 'تركيب حجر', slug: 'stone-fitting' },
-  { name: 'تصليح سلسلة', slug: 'chain-repair' },
-  { name: 'تلميع', slug: 'polishing' },
+// الأنواع — عامة لكل الفروع
+const itemTypesData = [
+  { name: 'رجالي', slug: 'men' },
+  { name: 'حريمي', slug: 'women' },
+  { name: 'أعمال ورشة', slug: 'workshop' },
 ];
+
+// الأصناف لكل نوع
+const categoriesBySlug: Record<string, Array<{ name: string; soldByWeight: boolean }>> = {
+  men: [
+    { name: 'سلاسل', soldByWeight: true },
+    { name: 'خواتم', soldByWeight: true },
+    { name: 'دبل', soldByWeight: true },
+    { name: 'اساور', soldByWeight: true },
+    { name: 'انسيالات', soldByWeight: true },
+    { name: 'دلايات', soldByWeight: true },
+  ],
+  women: [
+    { name: 'سلاسل', soldByWeight: true },
+    { name: 'خواتم', soldByWeight: true },
+    { name: 'دبل', soldByWeight: true },
+    { name: 'اساور', soldByWeight: true },
+    { name: 'انسيالات', soldByWeight: true },
+    { name: 'دلايات', soldByWeight: true },
+    { name: 'حلقان', soldByWeight: true },
+    { name: 'توينز', soldByWeight: false },   // بالقطعة
+    { name: 'بيرسنج', soldByWeight: false },  // بالقطعة
+    { name: 'خلخال', soldByWeight: true },
+  ],
+  workshop: [
+    { name: 'تضييق / توسيع', soldByWeight: false },
+    { name: 'حفر ليزر', soldByWeight: false },
+    { name: 'لحام', soldByWeight: false },
+    { name: 'تركيب فص', soldByWeight: false },
+    { name: 'شغل عمولة', soldByWeight: false },
+  ],
+};
+
+const bullionsData = [
+  { manufacturer: 'مصنع الصفا', weightPerBullion: 50, count: 10 },
+  { manufacturer: 'دار الفضة', weightPerBullion: 31.1, count: 20 },
+];
+
+const adminPhone = '01000000000';
+const adminPassword = 'Admin@123';
 
 async function main() {
   console.log('🌱 Seeding database...');
 
-  const types: Record<string, number> = {};
-  for (const t of systemTypes) {
-    const created = await prisma.systemType.upsert({
+  // Branches
+  const branchMap: Record<string, number> = {};
+  for (const b of branchesData) {
+    const created = await prisma.branch.upsert({
+      where: { name: b.name },
+      update: b,
+      create: b,
+    });
+    branchMap[b.name] = created.id;
+  }
+  console.log(`  branches: ${branchesData.length}`);
+
+  // Silver stocks ×4 types per branch
+  for (const branchId of Object.values(branchMap)) {
+    await prisma.silverStock.createMany({
+      data: SILVER_TYPES.map((type) => ({
+        branchId, type, currentGrams: 0, minStockGrams: MIN_STOCK[type],
+      })),
+      skipDuplicates: true,
+    });
+  }
+  console.log(`  silver stocks: ${SILVER_TYPES.length} types × ${Object.keys(branchMap).length} branches`);
+
+  // Bullions @ main branch
+  const mainBranchId = branchMap['مول الهانوفيل'];
+  for (const bl of bullionsData) {
+    await prisma.branchBullion.upsert({
+      where: { branchId_manufacturer_weightPerBullion: { branchId: mainBranchId, manufacturer: bl.manufacturer, weightPerBullion: bl.weightPerBullion } },
+      update: { count: bl.count },
+      create: { ...bl, branchId: mainBranchId },
+    });
+  }
+  console.log(`  bullions: ${bullionsData.length}`);
+
+  // Item types (global)
+  const typeMap: Record<string, number> = {};
+  for (const t of itemTypesData) {
+    const created = await prisma.itemType.upsert({
       where: { slug: t.slug },
       update: { name: t.name },
-      create: { name: t.name, slug: t.slug },
+      create: t,
     });
-    types[t.slug] = created.id;
-    console.log(`  system_type: ${t.slug}`);
+    typeMap[t.slug] = created.id;
   }
+  console.log(`  item types: ${itemTypesData.length}`);
 
-  for (const [typeSlug, categories] of Object.entries(categoriesByType)) {
-    for (const c of categories) {
+  // Categories per type (global)
+  let catCount = 0;
+  for (const [slug, cats] of Object.entries(categoriesBySlug)) {
+    for (const c of cats) {
       await prisma.category.upsert({
-        where: { typeId_slug: { typeId: types[typeSlug], slug: c.slug } },
-        update: { name: c.name, soldByWeight: c.soldByWeight },
-        create: {
-          typeId: types[typeSlug],
-          name: c.name,
-          slug: c.slug,
-          categoryType: 'ITEM',
-          soldByWeight: c.soldByWeight,
-        },
+        where: { typeId_name: { typeId: typeMap[slug], name: c.name } },
+        update: { soldByWeight: c.soldByWeight },
+        create: { name: c.name, typeId: typeMap[slug], soldByWeight: c.soldByWeight },
       });
+      catCount++;
     }
   }
-  console.log('  categories: ok');
+  console.log(`  categories: ${catCount}`);
 
-  for (const c of workshopCategories) {
-    const existing = await prisma.category.findFirst({
-      where: { slug: c.slug, categoryType: 'WORKSHOP' },
+  // Suppliers
+  for (const s of suppliersSeed) {
+    await prisma.supplier.upsert({
+      where: { phone: s.phone },
+      update: { name: s.name, address: s.address, branchId: mainBranchId },
+      create: { ...s, branchId: mainBranchId },
     });
-    if (existing) {
-      await prisma.category.update({ where: { id: existing.id }, data: { name: c.name } });
-    } else {
-      await prisma.category.create({
-        data: { name: c.name, slug: c.slug, categoryType: 'WORKSHOP' },
-      });
-    }
   }
-  console.log('  workshop categories: ok');
+  console.log(`  suppliers: ${suppliersSeed.length}`);
 
-  const branch = await prisma.branch.upsert({
-    where: { name: 'الفرع الرئيسي' },
-    update: {},
-    create: { name: 'الفرع الرئيسي' },
-  });
-  console.log(`  branch: ${branch.name} (#${branch.id})`);
-
-  await prisma.branchSilver.upsert({
-    where: { branchId: branch.id },
-    update: {},
-    create: { branchId: branch.id, menGrams: 0, womenGrams: 0, kasrGrams: 0 },
-  });
-
-  const adminPhone = '01000000000';
-  const adminPassword = 'Admin@123';
+  // Admin user
   const passwordHash = await bcrypt.hash(adminPassword, 12);
-
-  const admin = await prisma.user.upsert({
+  await prisma.user.upsert({
     where: { phone: adminPhone },
-    update: { name: 'مدير النظام', role: Role.ADMIN },
-    create: {
-      phone: adminPhone,
-      passwordHash,
-      name: 'مدير النظام',
-      role: Role.ADMIN,
-    },
+    update: { passwordHash, name: 'مدير النظام', role: Role.ADMIN, branchId: mainBranchId },
+    create: { phone: adminPhone, passwordHash, name: 'مدير النظام', role: Role.ADMIN, branchId: mainBranchId },
   });
+  console.log(`  admin: ${adminPhone} / ${adminPassword}`);
 
-  await prisma.userBranch.upsert({
-    where: { userId_branchId: { userId: admin.id, branchId: branch.id } },
-    update: {},
-    create: { userId: admin.id, branchId: branch.id },
-  });
-
-  console.log(`  admin user: ${adminPhone} / ${adminPassword}`);
+  // Cashiers for other branches
+  for (const [name, bid] of Object.entries(branchMap)) {
+    if (bid === mainBranchId) continue;
+    const phone = `01100000${bid.toString().padStart(2, '0')}`;
+    const pwHash = await bcrypt.hash('Cashier@123', 12);
+    await prisma.user.upsert({
+      where: { phone },
+      update: { passwordHash: pwHash, name: `كاشير ${name}`, role: Role.CASHIER, branchId: bid },
+      create: { phone, passwordHash: pwHash, name: `كاشير ${name}`, role: Role.CASHIER, branchId: bid },
+    });
+  }
   console.log('✅ Seed complete');
 }
 
+const suppliersSeed = [
+  { name: 'محمد حسين', phone: '01011112222', address: 'القاهرة، مصر' },
+  { name: 'أحمد علي', phone: '01022223333', address: 'الإسكندرية، مصر' },
+  { name: 'محمود سعيد', phone: '01033334444', address: 'الجيزة، مصر' },
+  { name: 'خالد محمود', phone: '01044445555', address: 'الرياض، السعودية' },
+  { name: 'علي حسن', phone: '01055556666', address: 'جدة، السعودية' },
+];
+
 main()
-  .catch((e) => {
-    console.error(e);
-    process.exit(1);
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+  .catch((e) => { console.error(e); process.exit(1); })
+  .finally(async () => { await prisma.$disconnect(); });

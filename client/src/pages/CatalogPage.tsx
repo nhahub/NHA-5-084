@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Boxes,
   Flower2,
@@ -18,7 +18,7 @@ import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { useCatalog } from '@/lib/useCatalog'
 import { FadeIn, Stagger, StaggerItem, Tap } from '@/components/motion'
-import type { Category, CategoryType, SystemType } from '@/lib/types'
+import type { Category, SystemType, BullionType } from '@/lib/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -53,6 +53,8 @@ function tileFor(c: Category) {
   return TYPE_TILE[key] ?? { icon: Gem, cls: 'bg-primary/10 text-primary' }
 }
 
+type AddKind = 'ITEM' | 'WORKSHOP' | 'BULLION'
+
 function AddCategoryDialog({
   open,
   onOpenChange,
@@ -64,27 +66,34 @@ function AddCategoryDialog({
   types: SystemType[]
   onSaved: () => void
 }) {
-  const [categoryType, setCategoryType] = useState<CategoryType>('ITEM')
+  const [kind, setKind] = useState<AddKind>('ITEM')
   const [name, setName] = useState('')
   const [typeId, setTypeId] = useState('')
   const [soldByWeight, setSoldByWeight] = useState(true)
   const [loading, setLoading] = useState(false)
 
+  const nonWorkshopTypes = types.filter((t) => t.slug !== 'workshop')
+
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     setLoading(true)
     try {
-      await api.post('/catalog/categories', {
-        name: name.trim(),
-        categoryType,
-        ...(categoryType === 'ITEM' ? { typeId: Number(typeId) } : {}),
-        soldByWeight,
-      })
+      if (kind === 'BULLION') {
+        await api.post('/catalog/bullion-types', { name: name.trim() })
+      } else {
+        await api.post('/catalog/categories', {
+          name: name.trim(),
+          categoryType: kind,
+          ...(kind === 'ITEM' ? { typeId: Number(typeId) } : {}),
+          soldByWeight,
+        })
+      }
       toast.success('تمت الإضافة')
       onSaved()
       onOpenChange(false)
       setName('')
       setTypeId('')
+      setKind('ITEM')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'تعذر الإضافة')
     } finally {
@@ -97,43 +106,50 @@ function AddCategoryDialog({
       <DialogContent>
         <form onSubmit={submit}>
           <DialogHeader>
-            <DialogTitle>إضافة صنف أو عمل ورشة</DialogTitle>
+            <DialogTitle>إضافة صنف أو عمل ورشة أو نوع سبيكة</DialogTitle>
             <DialogDescription>
-              أضف صنف فضة (له نوع: رجالي/حريمي/محايد) أو عملاً من أعمال الورشة (بدون نوع).
+              أضف صنف فضة، أو عملاً من أعمال الورشة، أو نوع سبيكة (يُصنف كفضة).
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4">
             <div className="space-y-2">
-              <Label>النوع</Label>
-              <Select value={categoryType} onValueChange={(v) => setCategoryType(v as CategoryType)}>
+              <Label>التصنيف</Label>
+              <Select value={kind} onValueChange={(v) => setKind(v as AddKind)}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="ITEM">صنف فضة</SelectItem>
                   <SelectItem value="WORKSHOP">عمل ورشة</SelectItem>
+                  <SelectItem value="BULLION">نوع سبيكة</SelectItem>
                 </SelectContent>
               </Select>
             </div>
             <div className="space-y-2">
-              <Label>{categoryType === 'ITEM' ? 'اسم الصنف' : 'اسم العمل'}</Label>
+              <Label>{kind === 'WORKSHOP' ? 'اسم العمل' : kind === 'BULLION' ? 'اسم نوع السبيكة' : 'اسم الصنف'}</Label>
               <Input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder={categoryType === 'ITEM' ? 'مثال: أسورة' : 'مثال: تضييق دبلة'}
+                placeholder={
+                  kind === 'WORKSHOP'
+                    ? 'مثال: تضييق دبلة'
+                    : kind === 'BULLION'
+                      ? 'مثال: سبائك فضية'
+                      : 'مثال: أسورة'
+                }
                 required
               />
             </div>
-            {categoryType === 'ITEM' && (
+            {kind === 'ITEM' && (
               <>
                 <div className="space-y-2">
-                  <Label>فئة (رجالي/حريمي/محايد)</Label>
+                  <Label>فئة (رجالي/حريمي)</Label>
                   <Select value={typeId} onValueChange={setTypeId} required>
                     <SelectTrigger>
                       <SelectValue placeholder="اختر الفئة" />
                     </SelectTrigger>
                     <SelectContent>
-                      {types.map((t) => (
+                      {nonWorkshopTypes.map((t) => (
                         <SelectItem key={t.id} value={String(t.id)}>
                           {t.name}
                         </SelectItem>
@@ -151,6 +167,14 @@ function AddCategoryDialog({
                   </div>
                 </label>
               </>
+            )}
+            {kind === 'BULLION' && (
+              <div className="rounded-lg border bg-muted/30 px-4 py-3 text-sm">
+                <p className="font-semibold">نوع سبيكة — يُصنف كفضة</p>
+                <p className="text-xs text-muted-foreground">
+                  يُعرض في قائمة أنواع السبائك وتُضاف مخزوناته بالوزن في صفحات الفروع.
+                </p>
+              </div>
             )}
           </div>
           <DialogFooter>
@@ -297,6 +321,124 @@ function CategoryCard({
   )
 }
 
+function BullionTypeCard({
+  bt,
+  onDelete,
+  onEdit,
+}: {
+  bt: BullionType
+  onDelete: (bt: BullionType) => void
+  onEdit: (bt: BullionType) => void
+}) {
+  return (
+    <div className="group relative flex flex-col rounded-2xl border bg-card p-4 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400">
+            <Gem className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="truncate font-semibold leading-tight">{bt.name}</p>
+            <p className="truncate text-xs text-muted-foreground">سبيكة — فضة</p>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onEdit(bt)}
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground/70 transition-colors hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+            aria-label={`تعديل اسم ${bt.name}`}
+            title="تعديل الاسم"
+          >
+            <Pencil className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onDelete(bt)}
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground/70 transition-colors hover:bg-red-500/10 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+            aria-label={`حذف ${bt.name}`}
+            title="حذف"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+      <div className="mt-3">
+        <Badge variant="outline" className="text-muted-foreground">فضة</Badge>
+      </div>
+    </div>
+  )
+}
+
+function EditBullionTypeDialog({
+  bullionType,
+  onOpenChange,
+  onSaved,
+}: {
+  bullionType: BullionType | null
+  onOpenChange: (v: boolean) => void
+  onSaved: () => void
+}) {
+  const [name, setName] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    if (bullionType) setName(bullionType.name)
+  }, [bullionType])
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!bullionType || !name.trim()) return
+    setLoading(true)
+    try {
+      await api.patch(`/catalog/bullion-types/${bullionType.id}`, { name: name.trim() })
+      toast.success('تم تعديل الاسم')
+      onSaved()
+      onOpenChange(false)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'تعذر تعديل الاسم')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <Dialog open={Boolean(bullionType)} onOpenChange={(v) => !loading && !v && onOpenChange(false)}>
+      <DialogContent>
+        <form onSubmit={submit}>
+          <DialogHeader>
+            <DialogTitle>تعديل اسم نوع السبيكة</DialogTitle>
+            <DialogDescription>
+              تعديل «{bullionType?.name}» — تبقى السبائك المرتبطة بالمخزون والمبيعات كما هي.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-4">
+            <div className="space-y-2">
+              <Label>الاسم الجديد</Label>
+              <Input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="الاسم الجديد"
+                autoFocus
+                required
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={loading} onClick={() => onOpenChange(false)}>
+              إلغاء
+            </Button>
+            <Button type="submit" disabled={loading || !name.trim()}>
+              {loading && <Loader2 className="h-4 w-4 animate-spin" />}
+              حفظ الاسم
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 function FilterChip({
   active,
   onClick,
@@ -364,17 +506,77 @@ export default function CatalogPage() {
   const [search, setSearch] = useState('')
   const [active, setActive] = useState<string>('all')
 
+  const [bullionTypes, setBullionTypes] = useState<BullionType[]>([])
+  const [bullionEditTarget, setBullionEditTarget] = useState<BullionType | null>(null)
+  const [bullionDeleteTarget, setBullionDeleteTarget] = useState<BullionType | null>(null)
+
+  const refreshBullions = useCallback(async () => {
+    try {
+      const res = await api.get<{ items: BullionType[] }>('/catalog/bullion-types')
+      setBullionTypes(res.items)
+    } catch {
+      /* ignore */
+    }
+  }, [])
+
+  useEffect(() => {
+    refreshBullions()
+  }, [refreshBullions])
+
+  async function removeBullionType(bt: BullionType) {
+    setDeleting(true)
+    try {
+      await api.delete(`/catalog/bullion-types/${bt.id}`)
+      toast.success(`تم حذف «${bt.name}»`)
+      setBullionDeleteTarget(null)
+      refreshBullions()
+      refresh()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'تعذر الحذف')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
   const q = search.trim().toLowerCase()
   const matches = (c: Category) => !q || c.name.toLowerCase().includes(q)
+  const matchesBullion = (bt: BullionType) => !q || bt.name.toLowerCase().includes(q)
 
   const groups = useMemo(() => {
-    const result: { key: string; title: string; icon: typeof User; tileCls: string; items: Category[] }[] = []
-    if (active === 'all') {
-      for (const t of types) {
-        const tile = TYPE_TILE[t.slug] ?? { icon: Gem, cls: 'bg-primary/10 text-primary' }
-        result.push({ key: String(t.id), title: t.name, icon: tile.icon, tileCls: tile.cls, items: t.categories.filter(matches) })
+    const result: {
+      key: string
+      title: string
+      icon: typeof User
+      tileCls: string
+      isBullion?: boolean
+      items: (Category | BullionType)[]
+    }[] = []
+    if (active === 'all' || active === 'bullion') {
+      if (active === 'bullion') {
+        result.push({
+          key: 'bullion',
+          title: 'سبائك',
+          icon: Gem,
+          tileCls: TYPE_TILE['not-specific'].cls,
+          isBullion: true,
+          items: bullionTypes.filter(matchesBullion),
+        })
+      } else {
+        for (const t of types) {
+          if (t.slug === 'workshop') continue
+          const tile = TYPE_TILE[t.slug] ?? { icon: Gem, cls: 'bg-primary/10 text-primary' }
+          result.push({ key: String(t.id), title: t.name, icon: tile.icon, tileCls: tile.cls, items: t.categories.filter(matches) })
+        }
+        result.push({ key: 'workshop', title: 'أعمال ورشة', icon: Wrench, tileCls: TYPE_TILE.workshop.cls, items: workshopCategories.filter(matches) })
+        result.push({
+          key: 'bullion',
+          title: 'سبائك',
+          icon: Gem,
+          tileCls: TYPE_TILE['not-specific'].cls,
+          isBullion: true,
+          items: bullionTypes.filter(matchesBullion),
+        })
       }
-      result.push({ key: 'workshop', title: 'أعمال ورشة', icon: Wrench, tileCls: TYPE_TILE.workshop.cls, items: workshopCategories.filter(matches) })
     } else if (active === 'workshop') {
       result.push({ key: 'workshop', title: 'أعمال ورشة', icon: Wrench, tileCls: TYPE_TILE.workshop.cls, items: workshopCategories.filter(matches) })
     } else {
@@ -385,7 +587,7 @@ export default function CatalogPage() {
       }
     }
     return result
-  }, [types, workshopCategories, active, q])
+  }, [types, workshopCategories, bullionTypes, active, q])
 
   const totalVisible = groups.reduce((s, g) => s + g.items.length, 0)
 
@@ -455,23 +657,25 @@ export default function CatalogPage() {
           onClick={() => setActive('all')}
           icon={Layers}
           name="الكل"
-          count={types.reduce((s, t) => s + t.categories.length, 0) + workshopCategories.length}
+          count={types.filter((t) => t.slug !== 'workshop').reduce((s, t) => s + t.categories.length, 0) + workshopCategories.length + bullionTypes.length}
           tileCls="bg-primary/10 text-primary"
         />
-        {types.map((t) => {
-          const tile = TYPE_TILE[t.slug] ?? { icon: Gem, cls: 'bg-primary/10 text-primary' }
-          return (
-            <FilterChip
-              key={t.id}
-              active={active === String(t.id)}
-              onClick={() => setActive(String(t.id))}
-              icon={tile.icon}
-              name={t.name}
-              count={t.categories.length}
-              tileCls={tile.cls}
-            />
-          )
-        })}
+        {types
+          .filter((t) => t.slug !== 'workshop')
+          .map((t) => {
+            const tile = TYPE_TILE[t.slug] ?? { icon: Gem, cls: 'bg-primary/10 text-primary' }
+            return (
+              <FilterChip
+                key={t.id}
+                active={active === String(t.id)}
+                onClick={() => setActive(String(t.id))}
+                icon={tile.icon}
+                name={t.name}
+                count={t.categories.length}
+                tileCls={tile.cls}
+              />
+            )
+          })}
         <FilterChip
           active={active === 'workshop'}
           onClick={() => setActive('workshop')}
@@ -479,6 +683,14 @@ export default function CatalogPage() {
           name="أعمال ورشة"
           count={workshopCategories.length}
           tileCls={TYPE_TILE.workshop.cls}
+        />
+        <FilterChip
+          active={active === 'bullion'}
+          onClick={() => setActive('bullion')}
+          icon={Gem}
+          name="سبائك"
+          count={bullionTypes.length}
+          tileCls={TYPE_TILE['not-specific'].cls}
         />
         </div>
       </FadeIn>
@@ -512,20 +724,46 @@ export default function CatalogPage() {
               <section key={g.key} className="space-y-3">
                 <SectionHeader title={g.title} count={g.items.length} icon={g.icon} tileCls={g.tileCls} />
                 <Stagger className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-                  {g.items.map((c) => (
-                    <StaggerItem key={c.id}>
-                      <CategoryCard c={c} onDelete={setDeleteTarget} onEdit={setEditTarget} />
-                    </StaggerItem>
-                  ))}
+                  {g.items.map((c) =>
+                    g.isBullion ? (
+                      <StaggerItem key={c.id}>
+                        <BullionTypeCard
+                          bt={c as BullionType}
+                          onEdit={setBullionEditTarget}
+                          onDelete={setBullionDeleteTarget}
+                        />
+                      </StaggerItem>
+                    ) : (
+                      <StaggerItem key={c.id}>
+                        <CategoryCard c={c as Category} onDelete={setDeleteTarget} onEdit={setEditTarget} />
+                      </StaggerItem>
+                    ),
+                  )}
                 </Stagger>
               </section>
             ))}
         </div>
       )}
 
-      <AddCategoryDialog open={createOpen} onOpenChange={setCreateOpen} types={types} onSaved={refresh} />
+      <AddCategoryDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        types={types}
+        onSaved={() => {
+          refresh()
+          refreshBullions()
+        }}
+      />
 
       <EditCategoryDialog category={editTarget} onOpenChange={(v) => !v && setEditTarget(null)} onSaved={refresh} />
+
+      <EditBullionTypeDialog
+        bullionType={bullionEditTarget}
+        onOpenChange={(v) => !v && setBullionEditTarget(null)}
+        onSaved={() => {
+          refreshBullions()
+        }}
+      />
 
       <Dialog open={Boolean(deleteTarget)} onOpenChange={(v) => !deleting && !v && setDeleteTarget(null)}>
         <DialogContent>
@@ -541,6 +779,32 @@ export default function CatalogPage() {
               إلغاء
             </Button>
             <Button variant="destructive" disabled={deleting} onClick={() => deleteTarget && removeCategory(deleteTarget)}>
+              {deleting && <Loader2 className="h-4 w-4 animate-spin" />}
+              تأكيد الحذف
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── تأكيد حذف نوع سبيكة ── */}
+      <Dialog open={Boolean(bullionDeleteTarget)} onOpenChange={(v) => !deleting && !v && setBullionDeleteTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>حذف نوع السبيكة</DialogTitle>
+            <DialogDescription>
+              هل تريد حذف «{bullionDeleteTarget?.name}»؟ سيُحذف من قائمة السبائك، وتبقى السجلات المبيعات
+              والمخزون المرتبطة به كما هي.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={deleting} onClick={() => setBullionDeleteTarget(null)}>
+              إلغاء
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleting}
+              onClick={() => bullionDeleteTarget && removeBullionType(bullionDeleteTarget)}
+            >
               {deleting && <Loader2 className="h-4 w-4 animate-spin" />}
               تأكيد الحذف
             </Button>

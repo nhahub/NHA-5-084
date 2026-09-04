@@ -10,3 +10,10 @@ export function normalizeDigits(input: string): string {
   }
   return out
 }
+
+// تنسيق موحد للأرقام: أرقام لاتينية مع فواصل الآلاف وعدد ثابت من الخانات العشرية
+export function fmtNumber(n: number, maxFractionDigits = 2): string {
+  if (n == null || Number.isNaN(n)) return '0'
+  const rounded = Math.round((n + Math.abs(n) * 1e-12) * 10 ** maxFractionDigits) / 10 ** maxFractionDigits
+  return rounded.toLocaleString('en-US', { maximumFractionDigits: maxFractionDigits })
+}

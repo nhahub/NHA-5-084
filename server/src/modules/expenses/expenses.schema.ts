@@ -1,22 +1,28 @@
 import { z } from 'zod';
+import { ExpenseType } from '@prisma/client';
 
-export const expenseCategorySchema = z.enum(
-  ['RENT', 'ELECTRICITY', 'WATER', 'CLEANING', 'POLISHING', 'DAILY', 'OTHER'],
-  { errorMap: () => ({ message: 'اختر نوع المصروف' }) },
-);
-export type ExpenseCategory = z.infer<typeof expenseCategorySchema>;
-
+// الواجهة ترسل category — نستقبلها ونتحقق منها
 export const createExpenseSchema = z.object({
-  category: expenseCategorySchema,
-  amount: z.number().positive('مبلغ المصروف مطلوب'),
-  note: z.string().max(255).optional().nullable(),
-});
+  category: z.nativeEnum(ExpenseType),
+  amount: z.number().positive('المبلغ يجب أن يكون موجباً'),
+  note: z.string().max(255).nullish(),
+}) as z.ZodType<{ category: ExpenseType; amount: number; note?: string | null }>;
 
-export const listExpensesQuerySchema = z.object({
+export const listExpensesSchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
-  from: z.string().datetime().optional(),
-  to: z.string().datetime().optional(),
+  from: z.string().optional(),
+  to: z.string().optional(),
+  category: z.nativeEnum(ExpenseType).optional(),
+});
+
+export const paramIdSchema = z.object({
+  id: z.coerce.number().int().positive(),
+});
+
+export const paramExpenseIdSchema = z.object({
+  id: z.coerce.number().int().positive(),
+  expenseId: z.coerce.number().int().positive(),
 });
 
 export type CreateExpenseInput = z.infer<typeof createExpenseSchema>;

@@ -25,16 +25,17 @@ export function initSocket(httpServer: HttpServer): SocketServer {
 
       const payload = verifyAccessToken(token);
       const user = await prisma.user.findUnique({ where: { id: Number(payload.sub) } });
-      if (!user || !user.isActive || user.tokenVersion !== payload.ver) {
+      if (!user) {
         return next(new Error('unauthorized'));
       }
 
-      const assignments = await prisma.userBranch.findMany({
-        where: { userId: user.id },
-        select: { branchId: true },
-      });
+      // For new schema: user has branchId, admins get all branches
+      const branchIds: number[] = user.role === 'ADMIN'
+        ? (await prisma.branch.findMany({ select: { id: true } })).map(b => b.id)
+        : user.branchId ? [user.branchId] : [];
+
       socket.data.user = { id: user.id, phone: user.phone, role: user.role } satisfies SocketUser;
-      socket.data.branchIds = assignments.map((a) => a.branchId);
+      socket.data.branchIds = branchIds;
       next();
     } catch {
       next(new Error('unauthorized'));

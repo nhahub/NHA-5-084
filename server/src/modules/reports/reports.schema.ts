@@ -1,17 +1,12 @@
 import { z } from 'zod';
 
-export const summaryQuerySchema = z.object({
-  from: z.string().datetime().optional(),
-  to: z.string().datetime().optional(),
+export const dateRangeSchema = z.object({
+  from: z.string().optional(),
+  to: z.string().optional(),
 });
 
-export const profitQuerySchema = z.object({
-  from: z.string().datetime().optional(),
-  to: z.string().datetime().optional(),
-  type: z.enum(['all', 'MEN', 'WOMEN', 'KASR']).optional().default('all'),
+export const paramIdSchema = z.object({
+  id: z.coerce.number().int().positive(),
 });
 
-export const detailedQuerySchema = z.object({
-  from: z.string().datetime().optional(),
-  to: z.string().datetime().optional(),
-});
+export type DateRangeQuery = z.infer<typeof dateRangeSchema>;

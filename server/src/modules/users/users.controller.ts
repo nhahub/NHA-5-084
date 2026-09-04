@@ -6,11 +6,12 @@ import { emitToAdmins } from '../../lib/socket.js';
 import { serializeUser } from '../auth/auth.controller.js';
 
 export async function listUsers(req: Request, res: Response): Promise<void> {
-  const { page, limit, search, role } = req.query as unknown as {
+  const { page, limit, search, role, branchId } = req.query as unknown as {
     page: number;
     limit: number;
     search?: string;
     role?: string;
+    branchId?: number;
   };
 
   const where = {
@@ -20,6 +21,7 @@ export async function listUsers(req: Request, res: Response): Promise<void> {
         }
       : {}),
     ...(role ? { role: role as never } : {}),
+    ...(branchId ? { branchId } : {}),
   };
 
   const [total, users] = await prisma.$transaction([
@@ -29,7 +31,6 @@ export async function listUsers(req: Request, res: Response): Promise<void> {
       orderBy: { id: 'desc' },
       skip: (page - 1) * limit,
       take: limit,
-      include: { branches: true },
     }),
   ]);
 
@@ -41,14 +42,14 @@ export async function listUsers(req: Request, res: Response): Promise<void> {
 
 export async function getUser(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
-  const user = await prisma.user.findUnique({ where: { id }, include: { branches: true } });
+  const user = await prisma.user.findUnique({ where: { id } });
   if (!user) throw new AppError(404, 'المستخدم غير موجود');
   res.json({ user: await serializeUser(user) });
 }
 
 export async function updateUser(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
-  const { phone, password, role, name, isActive } = req.body;
+  const { phone, password, role, name, branchId, isActive } = req.body;
 
   const existing = await prisma.user.findUnique({ where: { id } });
   if (!existing) throw new AppError(404, 'المستخدم غير موجود');
@@ -66,16 +67,29 @@ export async function updateUser(req: Request, res: Response): Promise<void> {
     if (taken) throw new AppError(409, 'رقم الهاتف مسجل بالفعل');
   }
 
+  if (branchId) {
+    const branch = await prisma.branch.findUnique({ where: { id: branchId } });
+    if (!branch) throw new AppError(400, 'الفرع المختار غير موجود');
+  }
+
+  // منع تعطيل آخر مدير نشط في النظام
+  if (isActive === false && existing.role === 'ADMIN') {
+    const activeAdmins = await prisma.user.count({ where: { role: 'ADMIN', isActive: true } });
+    if (existing.isActive && activeAdmins <= 1) {
+      throw new AppError(400, 'لا يمكن تعطيل آخر مدير نشط');
+    }
+  }
+
   const user = await prisma.user.update({
     where: { id },
     data: {
       ...(name !== undefined ? { name } : {}),
       ...(phone !== undefined ? { phone } : {}),
       ...(role !== undefined ? { role } : {}),
+      ...(branchId !== undefined ? { branchId } : {}),
       ...(isActive !== undefined ? { isActive } : {}),
       ...(password !== undefined ? { passwordHash: await hashPassword(password) } : {}),
     },
-    include: { branches: true },
   });
 
   emitToAdmins('user:updated', await serializeUser(user));
@@ -93,38 +107,4 @@ export async function deleteUser(req: Request, res: Response): Promise<void> {
   await prisma.user.delete({ where: { id } });
   emitToAdmins('user:deleted', { id });
   res.json({ message: 'تم حذف المستخدم' });
-}
-
-export async function assignBranches(req: Request, res: Response): Promise<void> {
-  const id = Number(req.params.id);
-  const { branchIds } = req.body;
-
-  const user = await prisma.user.findUnique({ where: { id } });
-  if (!user) throw new AppError(404, 'المستخدم غير موجود');
-
-  const count = await prisma.branch.count({ where: { id: { in: branchIds } } });
-  if (count !== new Set(branchIds).size) throw new AppError(400, 'أحد الفروع غير موجود');
-
-  await prisma.$transaction([
-    prisma.userBranch.deleteMany({ where: { userId: id } }),
-    ...(branchIds.length
-      ? [prisma.userBranch.createMany({ data: branchIds.map((branchId: number) => ({ userId: id, branchId })) })]
-      : []),
-  ]);
-
-  const updated = await prisma.user.findUnique({ where: { id }, include: { branches: true } });
-  emitToAdmins('user:updated', await serializeUser(updated!));
-  res.json({ user: await serializeUser(updated!) });
-}
-
-export async function removeBranch(req: Request, res: Response): Promise<void> {
-  const userId = Number(req.params.id);
-  const branchId = Number(req.params.branchId);
-
-  await prisma.userBranch.deleteMany({ where: { userId, branchId } });
-  const user = await prisma.user.findUnique({ where: { id: userId }, include: { branches: true } });
-  if (!user) throw new AppError(404, 'المستخدم غير موجود');
-
-  emitToAdmins('user:updated', await serializeUser(user));
-  res.json({ user: await serializeUser(user) });
 }

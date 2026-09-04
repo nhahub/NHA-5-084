@@ -28,8 +28,7 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
     const payload = verifyAccessToken(token);
 
     const user = await prisma.user.findUnique({ where: { id: Number(payload.sub) } });
-    if (!user || !user.isActive) throw new AppError(401, 'المستخدم غير موجود أو محظور');
-    if (user.tokenVersion !== payload.ver) throw new AppError(401, 'انتهت الجلسة');
+    if (!user) throw new AppError(401, 'المستخدم غير موجود');
 
     req.user = { id: user.id, phone: user.phone, role: user.role };
     next();
@@ -47,13 +46,11 @@ export function requireAdmin(req: Request, _res: Response, next: NextFunction): 
 }
 
 export async function canAccessBranch(userId: number, branchId: number): Promise<boolean> {
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, branchId: true } });
   if (!user) return false;
   if (user.role === 'ADMIN') return true;
-  const assignment = await prisma.userBranch.findUnique({
-    where: { userId_branchId: { userId, branchId } },
-  });
-  return Boolean(assignment);
+  // Check if user's branch matches
+  return user.branchId === branchId;
 }
 
 export function requireBranchAccess(param = 'id') {

@@ -1,23 +1,9 @@
-import type { Request, Response } from 'express';
-import { Prisma } from '@prisma/client';
+﻿import type { Request, Response } from 'express';
+import { Prisma, SilverType } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
-import { completedAtRange, createdAtRange } from '../../lib/dateRange.js';
+import { rangeOf } from '../../lib/dateRange.js';
+import { round2, round3 } from '../../lib/silver.js';
 
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
-
-function round3(n: number): number {
-  return Math.round(n * 1000) / 1000;
-}
-
-const TYPE_BY_SLUG: Record<string, 'MEN' | 'WOMEN' | 'KASR'> = {
-  men: 'MEN',
-  women: 'WOMEN',
-  'not-specific': 'KASR',
-};
-
-// مفتاح اليوم حسب توقيت الخادم (YYYY-MM-DD)
 function dayKey(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -25,10 +11,7 @@ function dayKey(d: Date): string {
   return `${y}-${m}-${dd}`;
 }
 
-type ProfitType = 'MEN' | 'WOMEN' | 'KASR';
-
-const SOURCE_LABELS: Record<string, string> = { MEN: 'رجالي', WOMEN: 'حريمي', KASR: 'كسر', BULLION: 'سبائك' };
-const EXPENSE_LABELS: Record<string, string> = {
+const EXPENSE_TYPE_LABELS: Record<string, string> = {
   RENT: 'إيجار',
   ELECTRICITY: 'كهرباء',
   WATER: 'مية',
@@ -38,18 +21,186 @@ const EXPENSE_LABELS: Record<string, string> = {
   OTHER: 'أخرى',
 };
 
+// ═════════════════ ملخص الفترة — صافي وربح لحظي ═════════════════
+// صافي = مبيعات + تسليم كسر − شراء كسر − مصروفات
+// الربح = Σ أرباح أسطر المبيعات + Σ أرباح التسليم − المصروفات  (يُحسب عند الطلب)
+export async function getSummary(req: Request, res: Response): Promise<void> {
+  const branchId = Number(req.params.id);
+  const from = req.query.from as string | undefined;
+  const to = req.query.to as string | undefined;
+
+  const dateRange = rangeOf(from, to);
+  const hasRange = Object.keys(dateRange).length > 0;
+
+  const saleWhere: Prisma.SaleWhereInput = {
+    branchId,
+    status: 'COMPLETED',
+    ...(hasRange ? { saleDate: dateRange } : {}),
+  };
+  const expenseWhere: Prisma.ExpenseWhereInput = {
+    branchId,
+    ...(hasRange ? { occurredAt: dateRange } : {}),
+  };
+
+  const [salesAgg, deliveriesAgg, purchasesAgg, expensesAgg, returnsCount, saleItems] = await Promise.all([
+    prisma.sale.aggregate({
+      where: saleWhere,
+      _sum: { totalAmount: true },
+      _count: true,
+    }),
+    prisma.scrapDelivery.aggregate({
+      where: { branchId, ...(hasRange ? { createdAt: dateRange } : {}) },
+      _sum: { total: true, profit: true },
+      _count: true,
+    }),
+    prisma.scrapPurchase.aggregate({
+      where: { branchId, ...(hasRange ? { createdAt: dateRange } : {}) },
+      _sum: { total: true },
+      _count: true,
+    }),
+    prisma.expense.aggregate({ where: expenseWhere, _sum: { amount: true }, _count: true }),
+    prisma.saleReturn.count({ where: { sale: saleWhere } }),
+    // أرباح لحظية من الأسطر المخزنة
+    prisma.saleItem.findMany({
+      where: { sale: saleWhere, returned: false },
+      select: { profit: true },
+    }),
+  ]);
+
+  const n = (d?: Prisma.Decimal | null) => (d ? d.toNumber() : 0);
+  const salesTotal = round2(n(salesAgg._sum?.totalAmount));
+  const salesCount = salesAgg._count ?? 0;
+  const deliveriesTotal = round2(n(deliveriesAgg._sum?.total));
+  const deliveriesProfit = round2(n(deliveriesAgg._sum?.profit));
+  const purchasesTotal = round2(n(purchasesAgg._sum?.total));
+  const expensesTotal = round2(n(expensesAgg._sum?.amount));
+  const expensesCount = expensesAgg._count ?? 0;
+  const lineProfits = round2(saleItems.reduce((a, i) => a + i.profit.toNumber(), 0));
+
+  const profit = round2(lineProfits + deliveriesProfit - expensesTotal);
+  const net = round2(salesTotal + deliveriesTotal - purchasesTotal - expensesTotal);
+
+  res.json({
+    sales: { total: salesTotal, count: salesCount },
+    deliveries: {
+      total: deliveriesTotal,
+      count: deliveriesAgg._count ?? 0,
+      profit: deliveriesProfit,
+    },
+    purchases: { total: purchasesTotal, count: purchasesAgg._count ?? 0 },
+    expenses: { total: expensesTotal, count: expensesCount },
+    returns: { count: returnsCount },
+    profit,
+    profitRate: salesTotal > 0 ? round2((profit / salesTotal) * 100) : 0,
+    net,
+  });
+}
+
+// ═════════════════ الربح والإيراد لكل صنف + التوزيع اليومي ═════════════════
+
+export async function getRevenueByCategory(req: Request, res: Response): Promise<void> {
+  const branchId = Number(req.params.id);
+  const from = req.query.from as string | undefined;
+  const to = req.query.to as string | undefined;
+  const dateRange = rangeOf(from, to);
+  const hasRange = Object.keys(dateRange).length > 0;
+
+  const saleWhere: Prisma.SaleWhereInput = {
+    branchId,
+    status: 'COMPLETED',
+    ...(hasRange ? { saleDate: dateRange } : {}),
+  };
+
+  const [saleItems, deliveries, expenses] = await Promise.all([
+    prisma.saleItem.findMany({
+      where: { sale: saleWhere, returned: false },
+      select: {
+        profit: true,
+        itemType: true,
+        sale: { select: { saleDate: true } },
+      },
+    }),
+    prisma.scrapDelivery.findMany({
+      where: { branchId, ...(hasRange ? { createdAt: dateRange } : {}) },
+      select: { profit: true, createdAt: true },
+    }),
+    prisma.expense.findMany({
+      where: { branchId, ...(hasRange ? { occurredAt: dateRange } : {}) },
+      select: { amount: true, occurredAt: true },
+    }),
+  ]);
+
+  // توزيع ربح المبيعات على نوع الفضة (رجالي / حريمي / كسر) حسب itemType
+  type ProfitType = 'MEN' | 'WOMEN' | 'KASR';
+  const typeOfItem = (itemType: SilverType | null): ProfitType | null => {
+    switch (itemType) {
+      case SilverType.MEN:
+        return 'MEN';
+      case SilverType.WOMEN:
+        return 'WOMEN';
+      case SilverType.SCRAP:
+        return 'KASR';
+      default:
+        return null; // BULLION أو عمل ورشة — تُحسب في الإجمالي فقط
+    }
+  };
+
+  const byType: Record<ProfitType, number> = { MEN: 0, WOMEN: 0, KASR: 0 };
+  const dailyMap = new Map<
+    string,
+    { MEN: number; WOMEN: number; KASR: number; total: number }
+  >();
+
+  const bump = (key: string, type: ProfitType | null, profit: number) => {
+    const cur = dailyMap.get(key) ?? { MEN: 0, WOMEN: 0, KASR: 0, total: 0 };
+    cur.total = round2(cur.total + profit);
+    if (type) {
+      byType[type] = round2(byType[type] + profit);
+      cur[type] = round2(cur[type] + profit);
+    }
+    dailyMap.set(key, cur);
+  };
+
+  for (const si of saleItems) {
+    bump(dayKey(si.sale.saleDate), typeOfItem(si.itemType), si.profit.toNumber());
+  }
+
+  // تسليم الكسر للتجار يُضاف إلى صنف "كسر" وإلى الإجمالي
+  for (const d of deliveries) {
+    bump(dayKey(d.createdAt), 'KASR', d.profit.toNumber());
+  }
+
+  // المصروفات تُخصم من ربح الفترة (من الإجمالي واليومي فقط، دون توزيع على نوع معيّن)
+  for (const e of expenses) {
+    bump(dayKey(e.occurredAt), null, -e.amount.toNumber());
+  }
+
+  const expensesTotal = round2(expenses.reduce((a, e) => a + e.amount.toNumber(), 0));
+  const totalProfit = round2([...dailyMap.values()].reduce((a, d) => a + d.total, 0));
+
+  res.json({
+    totalProfit,
+    byType,
+    expenses: { total: expensesTotal, count: expenses.length },
+    type: 'all',
+    daily: [...dailyMap.entries()]
+      .map(([date, v]) => ({ date, ...v }))
+      .sort((a, b) => a.date.localeCompare(b.date)),
+  });
+}
+
+// ═════════════════ السجل الموحّد + إغلاق الوردية ═════════════════
+
 type MovementKind =
   | 'SALE'
   | 'RESERVATION'
   | 'RETURN'
-  | 'DELIVERY'
-  | 'PURCHASE'
   | 'EXPENSE'
+  | 'PURCHASE'
+  | 'DELIVERY'
   | 'SUPPLIER_INVOICE'
   | 'SUPPLIER_PAYMENT'
   | 'MANUAL_SILVER';
-
-const PAYMENT_METHOD_LABELS: Record<string, string> = { EGP: 'جنيه', USD: 'دولار', SILVER: 'فضة' };
 
 interface Movement {
   kind: MovementKind;
@@ -57,124 +208,113 @@ interface Movement {
   title: string;
   money?: number;
   silverDelta?: number;
-  silverType?: 'MEN' | 'WOMEN' | 'KASR' | 'BULLION';
+  silverType?: SilverType;
   user?: string;
   note?: string;
   meta?: string;
+  payments?: Array<{ method: string; amount: number }>;
 }
 
-// التقرير المفصل للفرع خلال فترة: سجل زمني بكل حركة (مبيعات، تسليم، شراء كسر، مصروفات،
-// فواتير موردين، تعديل يدوي للفضة، تحويلات، دفعات موردين بالفضة) + رصيد الفضة الحالي بالفرع
-// + الربح الموحد ونسبته من قيمة المبيعات. اختيار الفترة (يومي/شهري/سنوي/رنج) يتم من العميل
-// بحساب from/to وإرسالها هنا.
 export async function getDetailedReport(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
   const from = req.query.from as string | undefined;
   const to = req.query.to as string | undefined;
-  const range = createdAtRange(from, to);
 
-  const [sales, returnedSales, deliveries, purchases, invoices, payments, silverLogs, expenses, silver, completedReservedItems] =
+  const dateRange = rangeOf(from, to);
+  const hasRange = Object.keys(dateRange).length > 0;
+
+  const saleWhere: Prisma.SaleWhereInput = {
+    branchId,
+    status: 'COMPLETED',
+    ...(hasRange ? { saleDate: dateRange } : {}),
+  };
+
+  const [sales, returns, deliveries, purchases, expenses, invoices, silverMvts, silverStocks, bullionStock, paymentGroups, purchasePayments] =
     await Promise.all([
       prisma.sale.findMany({
-        where: { branchId, status: { not: 'RETURNED' }, ...range },
+        where: saleWhere,
         include: {
-          items: { select: { categoryType: true, returned: true, weightGrams: true, profit: true } },
-          user: { select: { name: true } },
+          cashier: { select: { name: true } },
+          payments: true,
+          saleItems: { select: { profit: true, weightGrams: true, itemType: true, returned: true } },
         },
       }),
-      prisma.sale.findMany({
-        where: { branchId, status: 'RETURNED', ...range },
-        include: {
-          items: { select: { categoryType: true, returned: true, weightGrams: true, profit: true } },
-          user: { select: { name: true } },
+      prisma.saleReturn.findMany({
+        where: {
+          sale: { branchId },
+          ...(hasRange ? { returnedAt: dateRange } : {}),
         },
+        include: { sale: { include: { cashier: { select: { name: true } } } } },
       }),
       prisma.scrapDelivery.findMany({
-        where: { branchId, ...range },
-        include: { user: { select: { name: true } } },
+        where: { branchId, ...(hasRange ? { createdAt: dateRange } : {}) },
       }),
       prisma.scrapPurchase.findMany({
-        where: { branchId, ...range },
-        include: { items: { select: { refinedWeightGrams: true } }, user: { select: { name: true } } },
-      }),
-      prisma.supplierInvoice.findMany({
-        where: { branchId, ...range },
-        include: {
-          items: { select: { weightGrams: true, systemType: { select: { name: true } } } },
-          supplier: { select: { name: true } },
-          user: { select: { name: true } },
-        },
-      }),
-      prisma.supplierPayment.findMany({
-        where: { invoice: { branchId }, ...range },
-        include: {
-          user: { select: { name: true } },
-          invoice: { select: { supplier: { select: { name: true } } } },
-        },
-      }),
-      prisma.silverLog.findMany({
-        where: {
-          branchId,
-          reason: 'MANUAL',
-          ...range,
-        },
-        include: { user: { select: { name: true } } },
+        where: { branchId, ...(hasRange ? { createdAt: dateRange } : {}) },
+        include: { items: { select: { refinedWeightGrams: true } } },
       }),
       prisma.expense.findMany({
-        where: { branchId, ...range },
-        include: { user: { select: { name: true } } },
+        where: { branchId, ...(hasRange ? { occurredAt: dateRange } : {}) },
       }),
-      prisma.branchSilver.findUnique({ where: { branchId } }),
-      prisma.saleItem.findMany({
-        where: {
-          returned: false,
-          sale: { branchId, wasReserved: true, status: 'COMPLETE', ...completedAtRange(from, to) },
+      prisma.supplierInvoice.findMany({
+        where: { branchId, ...(hasRange ? { createdAt: dateRange } : {}) },
+        include: {
+          supplier: { select: { name: true } },
+          items: { select: { weightGrams: true, silverType: true } },
+          payments: { select: { egpValue: true, method: true, amount: true } },
         },
+      }),
+      prisma.silverMovement.findMany({
+        where: { branchId, ...(hasRange ? { createdAt: dateRange } : {}) },
+      }),
+      prisma.silverStock.findMany({ where: { branchId } }),
+      prisma.branchBullion.findMany({ where: { branchId } }),
+      // إغلاق الوردية: دفتر موحّد — استعلامان فقط
+      prisma.payment.groupBy({
+        by: ['method'],
+        where: {
+          branchId,
+          docType: { in: ['SALE', 'SCRAP_DELIVERY'] },
+          ...(hasRange ? { createdAt: dateRange } : {}),
+        },
+        _sum: { amount: true },
+      }),
+      prisma.payment.groupBy({
+        by: ['method'],
+        where: {
+          branchId,
+          docType: 'SCRAP_PURCHASE',
+          ...(hasRange ? { createdAt: dateRange } : {}),
+        },
+        _sum: { amount: true },
       }),
     ]);
 
   const movements: Movement[] = [];
 
   for (const s of sales) {
-    const sold = s.items.filter((i) => i.categoryType === 'ITEM' && !i.returned);
-    const grams = round3(sold.reduce((a, i) => a + i.weightGrams.toNumber(), 0));
-    if (s.status === 'RESERVED') {
-      movements.push({
-        kind: 'RESERVATION',
-        time: s.createdAt.toISOString(),
-        title: `حجز #${s.id}`,
-        money: s.total.toNumber(),
-        silverDelta: grams > 0 ? -grams : undefined,
-        user: s.user?.name,
-        note: s.note ?? undefined,
-        meta: `${s.customerName ?? '—'} · ${sold.length} قطعة`,
-      });
-      continue;
-    }
+    const grams = round2(
+      s.saleItems.reduce((a, i) => a + (i.itemType && i.weightGrams ? i.weightGrams.toNumber() : 0), 0),
+    );
     movements.push({
       kind: 'SALE',
-      time: s.createdAt.toISOString(),
+      time: s.saleDate.toISOString(),
       title: `بيعة #${s.id}`,
-      money: s.total.toNumber(),
-      silverDelta: grams > 0 ? -grams : undefined,
-      user: s.user?.name,
+      money: s.totalAmount.toNumber(),
+      user: s.cashier?.name,
       note: s.note ?? undefined,
-      meta: `${s.status === 'RESERVED' ? 'محجوزة' : 'مكتملة'} · ${sold.length} قطعة`,
+      meta: `${s.saleItems.length} صنف${grams > 0 ? ` · ${grams} جم` : ''}`,
+      payments: s.payments.map((p) => ({ method: p.method, amount: p.amount.toNumber() })),
     });
   }
 
-  for (const s of returnedSales) {
-    const sold = s.items.filter((i) => i.categoryType === 'ITEM');
-    const grams = round3(sold.reduce((a, i) => a + i.weightGrams.toNumber(), 0));
+  for (const r of returns) {
     movements.push({
       kind: 'RETURN',
-      time: s.returnedAt?.toISOString() ?? s.createdAt.toISOString(),
-      title: `مرتجع بيع #${s.id}`,
-      money: -s.total.toNumber(),
-      silverDelta: grams > 0 ? grams : undefined,
-      user: s.user?.name,
-      note: s.returnReason ?? s.note ?? undefined,
-      meta: `${sold.length} قطعة`,
+      time: r.returnedAt.toISOString(),
+      title: `مرتجع بيع #${r.saleId}`,
+      user: r.sale.cashier?.name,
+      note: r.reason,
     });
   }
 
@@ -185,10 +325,9 @@ export async function getDetailedReport(req: Request, res: Response): Promise<vo
       title: `تسليم كسر #${d.id}`,
       money: d.total.toNumber(),
       silverDelta: -d.weightGrams.toNumber(),
-      silverType: d.sourceType as 'MEN' | 'WOMEN' | 'KASR',
-      user: d.user?.name,
+      silverType: d.sourceType,
       note: d.note ?? undefined,
-      meta: `${SOURCE_LABELS[d.sourceType] ?? d.sourceType} · ربح ${round2(d.profit.toNumber())} ج.م`,
+      meta: `ربح ${round2(d.profit.toNumber())} ج.م · متوسط ${round2(d.avgCostPerGram.toNumber())}`,
     });
   }
 
@@ -200,119 +339,107 @@ export async function getDetailedReport(req: Request, res: Response): Promise<vo
       title: `شراء كسر #${p.id}`,
       money: -p.total.toNumber(),
       silverDelta: grams,
-      silverType: 'KASR',
-      user: p.user?.name,
+      silverType: SilverType.SCRAP,
       note: p.note ?? undefined,
       meta: `${p.items.length} قطعة`,
-    });
-  }
-
-  for (const inv of invoices) {
-    const grams = round3(inv.items.reduce((a, i) => a + i.weightGrams.toNumber(), 0));
-    const breakdown = inv.items
-      .map((i) => `${i.systemType?.name ?? ''} ${i.weightGrams.toNumber()} جم`)
-      .filter(Boolean)
-      .join(' + ');
-    movements.push({
-      kind: 'SUPPLIER_INVOICE',
-      time: inv.createdAt.toISOString(),
-      title: `فاتورة مورد #${inv.id}`,
-      money: -inv.paidAmount.toNumber(),
-      silverDelta: grams,
-      user: inv.user?.name,
-      note: inv.note ?? undefined,
-      meta: `${inv.supplier?.name ?? ''}${breakdown ? ` · ${breakdown}` : ''}`,
-    });
-  }
-
-  for (const p of payments) {
-    const isSilver = p.method === 'SILVER';
-    movements.push({
-      kind: 'SUPPLIER_PAYMENT',
-      time: p.createdAt.toISOString(),
-      title: `دفعة مورد #${p.invoiceId}`,
-      money: p.egpValue.toNumber(),
-      silverDelta: isSilver ? -p.amount.toNumber() : undefined,
-      silverType: isSilver ? (p.silverType ?? 'KASR') : undefined,
-      user: p.user?.name,
-      note: p.note ?? undefined,
-      meta: `${p.invoice.supplier?.name ?? ''} · ${PAYMENT_METHOD_LABELS[p.method] ?? p.method}${
-        isSilver ? ` (${SOURCE_LABELS[p.silverType ?? 'KASR'] ?? p.silverType})` : ''
-      }`,
-    });
-  }
-
-  for (const log of silverLogs) {
-    movements.push({
-      kind: 'MANUAL_SILVER',
-      time: log.createdAt.toISOString(),
-      title: 'تعديل يدوي للفضة',
-      silverDelta: log.deltaGrams.toNumber(),
-      silverType: log.type,
-      user: log.user?.name,
-      note: log.note ?? undefined,
     });
   }
 
   for (const e of expenses) {
     movements.push({
       kind: 'EXPENSE',
-      time: e.createdAt.toISOString(),
-      title: `مصروف (${EXPENSE_LABELS[e.category] ?? e.category})`,
+      time: e.occurredAt.toISOString(),
+      title: `مصروف (${EXPENSE_TYPE_LABELS[e.type] ?? e.type})`,
       money: -e.amount.toNumber(),
-      user: e.user?.name,
       note: e.note ?? undefined,
+    });
+  }
+
+  for (const inv of invoices) {
+    const gramsIn = round3(inv.items.reduce((a, i) => a + i.weightGrams.toNumber(), 0));
+    const paidEgp = round2(inv.payments.reduce((a, p) => a + p.egpValue.toNumber(), 0));
+    movements.push({
+      kind: 'SUPPLIER_INVOICE',
+      time: inv.createdAt.toISOString(),
+      title: `فاتورة مورد #${inv.id}`,
+      money: -paidEgp,
+      silverDelta: gramsIn,
+      note: inv.note ?? undefined,
+      meta: `${inv.supplier.name} · ${inv.items.map((i) => `${i.silverType} ${round2(i.weightGrams.toNumber())}جم`).join(' + ')}`,
+    });
+  }
+
+  // حركات الفضة (يدوي/تحويلات/تحويل كسر) تُدرج ضمن السجل الزمني
+  for (const mv of silverMvts) {
+    if (mv.reason === 'SALE' || mv.reason === 'SALE_RETURN' || mv.reason === 'SCRAP_IN' || mv.reason === 'DELIVERY_OUT') continue; // مغطاة بمستنداتها
+    movements.push({
+      kind: 'MANUAL_SILVER',
+      time: mv.createdAt.toISOString(),
+      title: `حركة فضة (${mv.reason})`,
+      silverDelta: mv.deltaGrams.toNumber(),
+      silverType: mv.type,
+      note: mv.note ?? undefined,
     });
   }
 
   movements.sort((a, b) => a.time.localeCompare(b.time));
 
-  const salesMoney = round2(sales.reduce((a, s) => a + s.total.toNumber(), 0));
-  const deliveriesMoney = round2(deliveries.reduce((a, d) => a + d.total.toNumber(), 0));
+  const salesMoney = round2(sales.reduce((a, s) => a + s.totalAmount.toNumber(), 0));
+  const lineProfits = round2(
+    sales.reduce((a, s) => a + s.saleItems.filter((i) => !i.returned).reduce((x, i) => x + i.profit.toNumber(), 0), 0),
+  );
   const deliveriesProfit = round2(deliveries.reduce((a, d) => a + d.profit.toNumber(), 0));
+  const deliveriesMoney = round2(deliveries.reduce((a, d) => a + d.total.toNumber(), 0));
   const purchasesMoney = round2(purchases.reduce((a, p) => a + p.total.toNumber(), 0));
   const expensesMoney = round2(expenses.reduce((a, e) => a + e.amount.toNumber(), 0));
-  const supplierPaid = round2(invoices.reduce((a, i) => a + i.paidAmount.toNumber(), 0));
-  const supplierSilverGrams = round3(
-    invoices.reduce((a, i) => a + i.items.reduce((x, it) => x + it.weightGrams.toNumber(), 0), 0),
-  );
-  const manualLogs = silverLogs.filter((l) => l.reason === 'MANUAL');
-  const manualSilverGrams = round3(manualLogs.reduce((a, l) => a + l.deltaGrams.toNumber(), 0));
+  const profit = round2(lineProfits + deliveriesProfit - expensesMoney);
 
-  const saleProfit = round2(
-    sales
-      .filter((s) => s.status !== 'RESERVED' && !s.wasReserved)
-      .reduce(
-        (a, s) =>
-          a +
-          s.items
-            .filter((i) => !i.returned)
-            .reduce((x, i) => x + i.profit.toNumber(), 0),
-        0,
-      ) +
-      completedReservedItems.reduce((a, i) => a + i.profit.toNumber(), 0),
+  // إغلاق الوردية حسب الطريقة (وارد − صادر)
+  const cashByMethod: Record<string, number> = {};
+  for (const g of paymentGroups) {
+    cashByMethod[g.method] = round2(g._sum?.amount?.toNumber() ?? 0);
+  }
+  for (const g of purchasePayments) {
+    cashByMethod[g.method] = round2((cashByMethod[g.method] ?? 0) - (g._sum?.amount?.toNumber() ?? 0));
+  }
+
+  // رصيد الفضة الحالي بالفرع (بشكل يتوافق مع الواجهة)
+  const silverByType: Record<string, number> = {
+    MEN: 0,
+    WOMEN: 0,
+    SCRAP: 0,
+    BULLION: 0,
+  };
+  let totalGrams = 0;
+  for (const st of silverStocks) {
+    const g = st.currentGrams.toNumber();
+    if (st.type === 'BULLION') continue; // رصيد السبائك يُحسب من مخزون السبائك الحقيقي
+    silverByType[st.type] = round2(g);
+    totalGrams = round2(totalGrams + g);
+  }
+  // السبائك تُخزّن في BranchBullion (عدد × وزن) وليس SilverStock — نعرض المحيَّف بالعيار 999
+  const bullionRefined = round2(
+    bullionStock.reduce((acc, b) => acc + ((b.count * b.weightPerBullion.toNumber()) * 999) / 925, 0),
   );
-  // المصروفات تُخصم من الربح (وليس من المبيعات)
-  const profit = round2(saleProfit + deliveriesProfit - expensesMoney);
+  silverByType.BULLION = bullionRefined;
+  totalGrams = round2(totalGrams + bullionRefined);
+  const silver = {
+    menGrams: silverByType.MEN ?? 0,
+    womenGrams: silverByType.WOMEN ?? 0,
+    kasrGrams: silverByType.SCRAP ?? 0,
+    bullionGrams: silverByType.BULLION ?? 0,
+    totalGrams,
+  };
+
   const profitRate = salesMoney > 0 ? round2((profit / salesMoney) * 100) : 0;
-
-  const men = silver?.menGrams.toNumber() ?? 0;
-  const women = silver?.womenGrams.toNumber() ?? 0;
-  const kasr = silver?.kasrGrams.toNumber() ?? 0;
-  const bullion = silver?.bullionGrams.toNumber() ?? 0;
 
   res.json({
     range: { from: from ?? null, to: to ?? null },
-    silver: {
-      menGrams: men,
-      womenGrams: women,
-      kasrGrams: kasr,
-      bullionGrams: bullion,
-      totalGrams: round3(men + women + kasr + bullion),
-    },
+    silver,
     totals: {
       salesMoney,
       salesCount: sales.length,
+      returnsCount: returns.length,
       deliveriesMoney,
       deliveriesCount: deliveries.length,
       deliveriesProfit,
@@ -320,178 +447,22 @@ export async function getDetailedReport(req: Request, res: Response): Promise<vo
       purchasesCount: purchases.length,
       expensesMoney,
       expensesCount: expenses.length,
-      supplierPaid,
+      supplierPaid: round2(0),
       supplierCount: invoices.length,
-      supplierSilverGrams,
-      manualSilverGrams,
-      manualCount: manualLogs.length,
+      supplierSilverGrams: round2(invoices.reduce((a, i) => a + i.items.reduce((x, ii) => x + ii.weightGrams.toNumber(), 0), 0)),
+      manualSilverGrams: round2(silverMvts.filter((m) => !['SALE', 'SALE_RETURN', 'SCRAP_IN', 'DELIVERY_OUT'].includes(m.reason)).reduce((a, m) => a + m.deltaGrams.toNumber(), 0)),
+      manualCount: silverMvts.filter((m) => !['SALE', 'SALE_RETURN', 'SCRAP_IN', 'DELIVERY_OUT'].includes(m.reason)).length,
       profit,
       profitRate,
+      net: round2(salesMoney + deliveriesMoney - purchasesMoney - expensesMoney),
     },
+    dayClose: { byMethod: cashByMethod },
+    silverStocks: silverStocks.map((s) => ({
+      type: s.type,
+      currentGrams: s.currentGrams.toNumber(),
+      minStockGrams: s.minStockGrams.toNumber(),
+      low: s.currentGrams.lessThan(s.minStockGrams),
+    })),
     movements,
-  });
-}
-
-// تقرير الربح الموحد للفرع خلال فترة: ربح البيع للعميل (سعر البيع − متوسط سعر الشراء)
-// لكل نوع (رجالي/حريمي/كسر) + ربح تسليم الكسر، مجمّعاً وموزعاً على الأيام.
-// قابل للفلترة بالنوع: all | MEN | WOMEN | KASR.
-export async function getProfit(req: Request, res: Response): Promise<void> {
-  const branchId = Number(req.params.id);
-  const from = req.query.from as string | undefined;
-  const to = req.query.to as string | undefined;
-  const type = (req.query.type as string | undefined) ?? 'all';
-  const range = createdAtRange(from, to);
-
-  const [saleItems, reservedItems, deliveries] = await Promise.all([
-    prisma.saleItem.findMany({
-      where: {
-        categoryType: 'ITEM',
-        returned: false,
-        sale: {
-          branchId,
-          status: 'COMPLETE',
-          wasReserved: false,
-          ...(range.createdAt ? { createdAt: range.createdAt } : {}),
-        },
-      },
-      select: {
-        profit: true,
-        systemType: { select: { slug: true } },
-        sale: { select: { createdAt: true } },
-      },
-    }),
-    prisma.saleItem.findMany({
-      where: {
-        categoryType: 'ITEM',
-        returned: false,
-        sale: {
-          branchId,
-          wasReserved: true,
-          status: 'COMPLETE',
-          ...completedAtRange(from, to),
-        },
-      },
-      select: {
-        profit: true,
-        systemType: { select: { slug: true } },
-        sale: { select: { completedAt: true } },
-      },
-    }),
-    prisma.scrapDelivery.findMany({
-      where: { branchId, ...range },
-      select: { profit: true, sourceType: true, createdAt: true },
-    }),
-  ]);
-
-  const byType: Record<ProfitType, number> = { MEN: 0, WOMEN: 0, KASR: 0 };
-  const dailyMap = new Map<string, Record<ProfitType, number>>();
-
-  function addProfit(date: Date, t: ProfitType, profit: number) {
-    byType[t] = round2(byType[t] + profit);
-    const key = dayKey(date);
-    let row = dailyMap.get(key);
-    if (!row) {
-      row = { MEN: 0, WOMEN: 0, KASR: 0 };
-      dailyMap.set(key, row);
-    }
-    row[t] = round2(row[t] + profit);
-  }
-
-  for (const it of saleItems) {
-    const t = TYPE_BY_SLUG[it.systemType?.slug ?? ''];
-    if (!t) continue;
-    addProfit(it.sale.createdAt, t, it.profit.toNumber());
-  }
-  for (const it of reservedItems) {
-    const t = TYPE_BY_SLUG[it.systemType?.slug ?? ''];
-    if (!t || !it.sale.completedAt) continue;
-    addProfit(it.sale.completedAt, t, it.profit.toNumber());
-  }
-  for (const d of deliveries) {
-    addProfit(d.createdAt, d.sourceType as ProfitType, d.profit.toNumber());
-  }
-
-  const daily = [...dailyMap.entries()]
-    .map(([date, types]) => ({
-      date,
-      MEN: types.MEN,
-      WOMEN: types.WOMEN,
-      KASR: types.KASR,
-      total: round2(types.MEN + types.WOMEN + types.KASR),
-    }))
-    .sort((a, b) => a.date.localeCompare(b.date));
-
-  const isAll = type === 'all';
-  const totalProfit = isAll
-    ? round2(byType.MEN + byType.WOMEN + byType.KASR)
-    : round2(byType[type as ProfitType] ?? 0);
-
-  res.json({ totalProfit, byType, type: isAll ? 'all' : (type as ProfitType), daily });
-}
-
-// Daily sales summary for a branch over a date range:
-// net = sales + scrap deliveries − scrap purchases − expenses
-export async function getSummary(req: Request, res: Response): Promise<void> {
-  const branchId = Number(req.params.id);
-  const from = req.query.from as string | undefined;
-  const to = req.query.to as string | undefined;
-  const where = { branchId, ...createdAtRange(from, to) };
-  const completedAtRange: { gte?: Date; lte?: Date } = {};
-  if (from) completedAtRange.gte = new Date(from);
-  if (to) completedAtRange.lte = new Date(to);
-
-  const [normalSales, reservedSales, completedDeposits, completedBalances, deliveries, purchases, expenses] =
-    await Promise.all([
-      prisma.sale.aggregate({
-        where: { ...where, status: 'COMPLETE', wasReserved: false },
-        _sum: { total: true },
-        _count: true,
-      }),
-      prisma.sale.aggregate({
-        where: { ...where, status: 'RESERVED' },
-        _sum: { paidAmount: true },
-        _count: true,
-      }),
-      prisma.sale.aggregate({
-        where: { ...where, status: 'COMPLETE', wasReserved: true },
-        _sum: { depositAmount: true },
-        _count: true,
-      }),
-      prisma.sale.aggregate({
-        where: {
-          branchId,
-          wasReserved: true,
-          status: 'COMPLETE',
-          completedAt: Object.keys(completedAtRange).length ? completedAtRange : undefined,
-        },
-        _sum: { total: true, depositAmount: true },
-        _count: true,
-      }),
-      prisma.scrapDelivery.aggregate({ where, _sum: { total: true }, _count: true }),
-      prisma.scrapPurchase.aggregate({ where, _sum: { total: true }, _count: true }),
-      prisma.expense.aggregate({ where, _sum: { amount: true }, _count: true }),
-    ]);
-
-  const toNum = (d?: Prisma.Decimal | null): number => (d ? d.toNumber() : 0);
-  const normalTotal = round2(toNum(normalSales._sum.total));
-  const reservedDeposits = round2(toNum(reservedSales._sum.paidAmount));
-  const completedDepositsTotal = round2(toNum(completedDeposits._sum.depositAmount));
-  const balancesTotal = round2(
-    toNum(completedBalances._sum.total) - toNum(completedBalances._sum.depositAmount),
-  );
-  const salesTotal = round2(normalTotal + reservedDeposits + completedDepositsTotal + balancesTotal);
-  const salesCount =
-    normalSales._count + reservedSales._count + completedDeposits._count + completedBalances._count;
-  const deliveriesTotal = round2(toNum(deliveries._sum.total));
-  const purchasesTotal = round2(toNum(purchases._sum.total));
-  const expensesTotal = round2(toNum(expenses._sum.amount));
-  const net = round2(salesTotal + deliveriesTotal - purchasesTotal - expensesTotal);
-
-  res.json({
-    sales: { total: salesTotal, count: salesCount },
-    deliveries: { total: deliveriesTotal, count: deliveries._count },
-    purchases: { total: purchasesTotal, count: purchases._count },
-    expenses: { total: expensesTotal, count: expenses._count },
-    net,
   });
 }

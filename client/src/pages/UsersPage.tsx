@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Loader2, Pencil, Plus, Search, Trash2, UserRound } from 'lucide-react'
+import { Ban, CircleCheck, Loader2, Pencil, Plus, Search, Trash2, UserRound } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { useBranches } from '@/lib/useBranches'
@@ -44,7 +44,7 @@ interface UserForm {
   branchIds: number[]
 }
 
-const emptyForm: UserForm = { name: '', phone: '', password: '', role: 'EMPLOYEE', branchIds: [] }
+const emptyForm: UserForm = { name: '', phone: '', password: '', role: 'CASHIER', branchIds: [] }
 
 function BranchPicker({
   selected,
@@ -118,9 +118,9 @@ function UserFormDialog({
           name: form.name,
           phone: form.phone,
           role: form.role,
+          branchId: form.branchIds[0] ?? null,
           ...(form.password ? { password: form.password } : {}),
         })
-        await api.put(`/users/${user.id}/branches`, { branchIds: form.branchIds })
         toast.success('تم تحديث المستخدم')
       } else {
         await api.post('/auth/register', {
@@ -128,7 +128,7 @@ function UserFormDialog({
           phone: form.phone,
           password: form.password,
           role: form.role,
-          branchIds: form.branchIds,
+          branchId: form.branchIds[0] ?? undefined,
         })
         toast.success('تم إنشاء المستخدم')
       }
@@ -195,7 +195,8 @@ function UserFormDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="EMPLOYEE">موظف</SelectItem>
+                  <SelectItem value="CASHIER">كاشير</SelectItem>
+                  <SelectItem value="BRANCH_MANAGER">مدير فرع</SelectItem>
                   <SelectItem value="ADMIN">مدير</SelectItem>
                 </SelectContent>
               </Select>
@@ -236,6 +237,7 @@ export default function UsersPage() {
   const [editing, setEditing] = useState<User | null>(null)
   const [deleting, setDeleting] = useState<User | null>(null)
   const [deletingId, setDeletingId] = useState<number | null>(null)
+  const [togglingId, setTogglingId] = useState<number | null>(null)
   const pageSize = 10
 
   const load = useCallback(async () => {
@@ -283,6 +285,20 @@ export default function UsersPage() {
       toast.error(err instanceof Error ? err.message : 'تعذر الحذف')
     } finally {
       setDeletingId(null)
+    }
+  }
+
+  async function toggleActive(u: User) {
+    if (u.id === currentUser?.id) return
+    setTogglingId(u.id)
+    try {
+      await api.patch(`/users/${u.id}`, { isActive: !u.isActive })
+      toast.success(u.isActive ? `تم تعطيل حساب «${u.name}»` : `تم تفعيل حساب «${u.name}»`)
+      load()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'تعذر تغيير حالة الحساب')
+    } finally {
+      setTogglingId(null)
     }
   }
 
@@ -352,6 +368,20 @@ export default function UsersPage() {
                   </div>
                 </div>
                 <div className="flex gap-1">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => toggleActive(u)}
+                    disabled={u.id === currentUser?.id || togglingId === u.id}
+                    title={u.isActive ? 'تعطيل (حظر) الحساب' : 'تفعيل الحساب'}
+                  >
+                    {togglingId === u.id && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {u.isActive ? (
+                      <Ban className="h-4 w-4 text-amber-600" />
+                    ) : (
+                      <CircleCheck className="h-4 w-4 text-emerald-600" />
+                    )}
+                  </Button>
                   <Button variant="ghost" size="icon" onClick={() => setEditing(u)}>
                     <Pencil className="h-4 w-4" />
                   </Button>

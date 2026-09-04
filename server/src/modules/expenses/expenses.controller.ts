@@ -3,8 +3,7 @@ import { Prisma } from '@prisma/client';
 import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { emitToBranch } from '../../lib/socket.js';
-import { createdAtRange } from '../../lib/dateRange.js';
-import type { CreateExpenseInput } from './expenses.schema.js';
+import { rangeOf } from '../../lib/dateRange.js';
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -12,27 +11,27 @@ function round2(n: number): number {
 
 export function serializeExpense(e: {
   id: number;
-  category: string;
+  type: string;
   amount: Prisma.Decimal;
   note: string | null;
-  createdAt: Date;
-  userId: number;
+  occurredAt: Date;
+  userId?: number | null;
   user?: { id: number; name: string } | null;
 }) {
   return {
     id: e.id,
-    userId: e.userId,
+    category: e.type,
+    userId: e.userId ?? null,
     user: e.user ?? null,
-    category: e.category,
     amount: e.amount.toNumber(),
     note: e.note,
-    createdAt: e.createdAt,
+    createdAt: e.occurredAt,
   };
 }
 
 export async function createExpense(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
-  const { category, amount, note } = req.body as CreateExpenseInput;
+  const { category, amount, note } = req.body;
 
   const branch = await prisma.branch.findUnique({ where: { id: branchId } });
   if (!branch) throw new AppError(404, 'الفرع غير موجود');
@@ -40,8 +39,8 @@ export async function createExpense(req: Request, res: Response): Promise<void> 
   const expense = await prisma.expense.create({
     data: {
       branchId,
-      userId: req.user!.id,
-      category,
+      userId: req.user?.id ?? null,
+      type: category,
       amount: new Prisma.Decimal(round2(amount)),
       note: note ?? null,
     },
@@ -60,13 +59,20 @@ export async function listExpenses(req: Request, res: Response): Promise<void> {
   const skip = (page - 1) * limit;
   const from = req.query.from as string | undefined;
   const to = req.query.to as string | undefined;
-  const where = { branchId, ...createdAtRange(from, to) };
+  const category = req.query.category as string | undefined;
+
+  const occurredAt = rangeOf(from, to);
+  const where: Prisma.ExpenseWhereInput = {
+    branchId,
+    ...(Object.keys(occurredAt).length ? { occurredAt } : {}),
+    ...(category ? { type: category as Prisma.EnumExpenseTypeFilter['equals'] } : {}),
+  };
 
   const [total, items] = await Promise.all([
     prisma.expense.count({ where }),
     prisma.expense.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: { occurredAt: 'desc' },
       skip,
       take: limit,
       include: { user: { select: { id: true, name: true } } },
@@ -79,7 +85,6 @@ export async function listExpenses(req: Request, res: Response): Promise<void> {
   });
 }
 
-// حذف مصروف أُضيف بالخطأ — يُزال نهائياً فلا يخصم من المبيعات
 export async function deleteExpense(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
   const expenseId = Number(req.params.expenseId);
@@ -91,5 +96,5 @@ export async function deleteExpense(req: Request, res: Response): Promise<void> 
 
   emitToBranch(branchId, 'expense:deleted', { id: expenseId });
 
-  res.json({ ok: true });
+  res.json({ message: 'تم حذف المصروف' });
 }

@@ -9,8 +9,8 @@ export const registerSchema = z.object({
   phone,
   password,
   name: z.string().min(2, 'الاسم مطلوب').max(100),
-  role: z.nativeEnum(Role).default(Role.EMPLOYEE),
-  branchIds: z.array(z.number().int().positive()).optional(),
+  role: z.nativeEnum(Role).default(Role.CASHIER),
+  branchId: z.number().int().positive().optional(),
 });
 
 export const loginSchema = z.object({

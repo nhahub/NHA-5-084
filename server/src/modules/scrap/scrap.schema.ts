@@ -1,49 +1,51 @@
 import { z } from 'zod';
-import { paymentMethodValues } from '../sales/sales.schema.js';
-
-export const scrapItemSchema = z.object({
-  name: z.string().max(100).optional().nullable(),
-  weightGrams: z.number().positive('وزن القطعة مطلوب'),
-  carat: z.number().positive('عيار القطعة مطلوب'),
-  pricePerGram: z.number().min(0).optional().default(0),
-  price: z.number().min(0).optional().default(0),
-});
 
 export const createScrapPurchaseSchema = z.object({
-  items: z.array(scrapItemSchema).min(1, 'أضف قطعة واحدة على الأقل'),
-  total: z.number().min(0, 'السعر المدفوع مطلوب'),
-  paymentMethods: z
-    .array(z.enum(paymentMethodValues))
-    .min(1, 'اختر طريقة دفع واحدة على الأقل')
-    .default(['CASH']),
+  items: z
+    .array(
+      z.object({
+        name: z.string().max(100).optional().nullable(),
+        rawWeightGrams: z.number().positive('الوزن الخام مطلوب'),
+        carat: z.number().min(100).max(999),
+        pricePerGram: z.number().min(0),
+      }),
+    )
+    .min(1, 'يجب إضافة عنصر واحد على الأقل'),
+  payments: z
+    .array(
+      z.object({
+        paymentMethod: z.enum(['CASH', 'CARD', 'WALLET', 'TRANSFER']),
+        amount: z.number().positive(),
+      }),
+    )
+    .min(1, 'يجب تحديد طريقة دفع للعميل'),
   note: z.string().max(255).optional().nullable(),
 });
-
-export const listScrapPurchasesQuerySchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
-  from: z.string().datetime().optional(),
-  to: z.string().datetime().optional(),
-});
-
-export const scrapDeliverySourceValues = ['KASR', 'MEN', 'WOMEN'] as const;
 
 export const createScrapDeliverySchema = z.object({
-  sourceType: z.enum(['KASR', 'MEN', 'WOMEN']).default('KASR'),
-  weightGrams: z.number().positive('وزن التسليم مطلوب'),
-  pricePerGram: z.number().positive('سعر بيع الجرام مطلوب'),
-  paymentMethods: z
-    .array(z.enum(paymentMethodValues))
-    .min(1, 'اختر طريقة دفع واحدة على الأقل')
-    .default(['CASH']),
+  sourceType: z.enum(['MEN', 'WOMEN', 'SCRAP', 'BULLION']),
+  weightGrams: z.number().positive('الوزن مطلوب'),
+  pricePerGram: z.number().positive('سعر الجرام مطلوب'),
+  payments: z
+    .array(
+      z.object({
+        paymentMethod: z.enum(['CASH', 'CARD', 'WALLET', 'TRANSFER']),
+        amount: z.number().positive(),
+      }),
+    )
+    .min(1, 'يجب تحديد طريقة استلام المبلغ'),
   note: z.string().max(255).optional().nullable(),
 });
 
-export const listScrapDeliveriesQuerySchema = z.object({
+export const listScrapSchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
-  from: z.string().datetime().optional(),
-  to: z.string().datetime().optional(),
+  from: z.string().optional(),
+  to: z.string().optional(),
+});
+
+export const paramIdSchema = z.object({
+  id: z.coerce.number().int().positive(),
 });
 
 export type CreateScrapPurchaseInput = z.infer<typeof createScrapPurchaseSchema>;

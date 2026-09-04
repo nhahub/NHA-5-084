@@ -1,137 +1,122 @@
-import type { Request, Response } from 'express';
-import { Prisma } from '@prisma/client';
+﻿import type { Request, Response } from 'express';
+import { Prisma, SilverType } from '@prisma/client';
 import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { emitToBranch } from '../../lib/socket.js';
-import { toSilverJson } from '../silver/silver.controller.js';
-import { computeAvgCostByType } from '../suppliers/suppliers.controller.js';
-import { createdAtRange } from '../../lib/dateRange.js';
-import type { CreateScrapDeliveryInput, CreateScrapPurchaseInput } from './scrap.schema.js';
+import { round2, round3, refineWeight, moveSilver, getAvgCostByType } from '../../lib/silver.js';
+import type { CreateScrapPurchaseInput, CreateScrapDeliveryInput } from './scrap.schema.js';
 
-function round2(n: number): number {
-  return Math.round((n + Math.abs(n) * 1e-12) * 100) / 100;
-}
+const PURCHASE_INCLUDE = {
+  payments: true,
+  items: true,
+  user: { select: { id: true, name: true } },
+} satisfies Prisma.ScrapPurchaseInclude;
 
-function round3(n: number): number {
-  return Math.round((n + Math.abs(n) * 1e-12) * 1000) / 1000;
-}
+type PurchaseWithRelations = Prisma.ScrapPurchaseGetPayload<{ include: typeof PURCHASE_INCLUDE }>;
 
-// تحييف: when the incoming carat is not 925, the stored weight is
-// (rawWeight / 925) * carat. 925 keeps its raw weight.
-export function refineWeight(rawWeight: number, carat: number): number {
-  if (Math.abs(carat - 925) < 1e-9) return round3(rawWeight);
-  return round3((rawWeight / 925) * carat);
-}
-
-export function serializeScrapPurchase(p: {
-  id: number;
-  total: Prisma.Decimal;
-  paymentMethods: unknown;
-  note: string | null;
-  createdAt: Date;
-  userId: number;
-  user?: { id: number; name: string } | null;
-  items: Array<{
-    id: number;
-    name: string | null;
-    weightGrams: Prisma.Decimal;
-    carat: Prisma.Decimal;
-    pricePerGram: Prisma.Decimal;
-    refinedWeightGrams: Prisma.Decimal;
-    price: Prisma.Decimal;
-  }>;
-}) {
+export function serializeScrapPurchase(p: PurchaseWithRelations) {
   return {
     id: p.id,
-    userId: p.userId,
+    branchId: p.branchId,
+    userId: p.userId ?? null,
     user: p.user ?? null,
-    total: p.total.toNumber(),
-    paymentMethods: (p.paymentMethods as string[]) ?? ['CASH'],
-    note: p.note,
+    total: p.total.toNumber(), // المدفوع للعميل
+    note: p.note ?? null,
     createdAt: p.createdAt,
+    paymentMethods: p.payments.map((pay) => pay.method),
+    payments: p.payments.map((pay) => ({
+      id: pay.id,
+      paymentMethod: pay.method,
+      amount: pay.amount.toNumber(),
+    })),
     items: p.items.map((i) => ({
       id: i.id,
-      name: i.name,
-      weightGrams: i.weightGrams.toNumber(),
+      name: i.name ?? null,
+      weightGrams: i.rawWeightGrams.toNumber(),
+      rawWeightGrams: i.rawWeightGrams.toNumber(),
       carat: i.carat.toNumber(),
-      pricePerGram: i.pricePerGram.toNumber(),
       refinedWeightGrams: i.refinedWeightGrams.toNumber(),
+      pricePerGram: i.pricePerGram.toNumber(),
       price: i.price.toNumber(),
     })),
   };
 }
 
+// â•â•â•â•â•â•â•â•â•â•â• Ø´Ø±Ø§Ø¡ ÙƒØ³Ø± Ù…Ù† Ø¹Ù…ÙŠÙ„ â€” Ø¯ÙØ¹ ØµØ§Ø¯Ø± + Ø¥Ø¶Ø§ÙØ© Ù…Ø­ÙŠÙŽÙ‘Ù Ù„Ø±ØµÙŠØ¯ SCRAP â•â•â•â•â•â•â•â•â•â•â•
+
 export async function createScrapPurchase(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
-  const { items, total, paymentMethods, note } = req.body as CreateScrapPurchaseInput;
+  const { items, payments, note } = req.body as CreateScrapPurchaseInput;
 
-  const branch = await prisma.branch.findUnique({
-    where: { id: branchId },
-    include: { silver: true },
-  });
-  if (!branch) throw new AppError(404, 'الفرع غير موجود');
+  const branch = await prisma.branch.findUnique({ where: { id: branchId } });
+  if (!branch) throw new AppError(404, 'Ø§Ù„ÙØ±Ø¹ ØºÙŠØ± Ù…ÙˆØ¬ÙˆØ¯');
 
+  // Ø§Ù„ØªØ­ÙŠÙŠÙ ÙˆØ§Ù„Ø³Ø¹Ø± ÙŠÙØ­Ø³Ø¨ Ø¹Ù„Ù‰ Ø§Ù„ÙˆØ²Ù† Ø§Ù„Ù…Ø­ÙŠÙŽÙ‘Ù
+  let total = 0;
+  let totalRefined = 0;
   const normalized = items.map((it) => {
-    const raw = round3(it.weightGrams);
-    const refined = refineWeight(raw, it.carat);
-    const ppg = round2(it.pricePerGram ?? 0);
+    const raw = round3(Number(it.rawWeightGrams));
+    if (raw <= 0) throw new AppError(400, 'Ø§Ù„ÙˆØ²Ù† Ø§Ù„Ø®Ø§Ù… ØºÙŠØ± ØµØ§Ù„Ø­');
+    const carat = Number(it.carat);
+    const refined = refineWeight(raw, carat);
+    const ppg = round2(Number(it.pricePerGram));
+    const price = round2(refined * ppg);
+    total += price;
+    totalRefined += refined;
     return {
       name: it.name ?? null,
-      weightGrams: raw,
-      carat: round2(it.carat),
-      pricePerGram: ppg,
-      refinedWeightGrams: refined,
-      // سعر الشراء يُحسب على الوزن بعد التحييف (وليس قبل)
-      price: round2(ppg > 0 ? refined * ppg : (it.price ?? 0)),
+      rawWeightGrams: new Prisma.Decimal(raw),
+      carat: new Prisma.Decimal(carat),
+      pricePerGram: new Prisma.Decimal(ppg),
+      refinedWeightGrams: new Prisma.Decimal(refined),
+      price: new Prisma.Decimal(price),
     };
   });
-  const totalRefined = round3(normalized.reduce((sum, n) => sum + n.refinedWeightGrams, 0));
+  total = round2(total);
+  totalRefined = round3(totalRefined);
+
+  const paidSum = round2(payments.reduce((a, p) => a + Number(p.amount), 0));
+  if (Math.abs(paidSum - total) > 0.009) {
+    throw new AppError(400, `Ù…Ø¬Ù…ÙˆØ¹ Ø§Ù„Ø¯ÙØ¹Ø§Øª (${paidSum}) Ù„Ø§ ÙŠØ³Ø§ÙˆÙŠ Ø¥Ø¬Ù…Ø§Ù„ÙŠ Ø§Ù„Ø´Ø±Ø§Ø¡ (${total})`);
+  }
 
   const purchase = await prisma.$transaction(async (tx) => {
-    const p = await tx.scrapPurchase.create({
+    const created = await tx.scrapPurchase.create({
       data: {
         branchId,
         userId: req.user!.id,
-        total: round2(total),
-        paymentMethods,
+        total: new Prisma.Decimal(total),
         note: note ?? null,
-        items: {
-          create: normalized.map((n) => ({
-            name: n.name,
-            weightGrams: new Prisma.Decimal(n.weightGrams),
-            carat: new Prisma.Decimal(n.carat),
-            pricePerGram: new Prisma.Decimal(n.pricePerGram),
-            refinedWeightGrams: new Prisma.Decimal(n.refinedWeightGrams),
-            price: new Prisma.Decimal(n.price),
+        items: { create: normalized },
+        payments: {
+          create: payments.map((p) => ({
+            branchId,
+            docType: 'SCRAP_PURCHASE' as const,
+            method: p.paymentMethod,
+            amount: new Prisma.Decimal(round2(Number(p.amount))),
           })),
         },
       },
-      include: {
-        user: { select: { id: true, name: true } },
-        items: true,
-      },
+      include: PURCHASE_INCLUDE,
     });
 
-    if (branch.silver) {
-      await tx.branchSilver.update({
-        where: { branchId },
-        data: {
-          kasrGrams: { increment: totalRefined },
-          updatedBy: req.user!.id,
-        },
-      });
-    }
-    return p;
+    // Ø§Ù„ÙƒØ³Ø± Ø§Ù„Ù…Ø­ÙŠÙŽÙ‘Ù ÙŠØ¯Ø®Ù„ Ø±ØµÙŠØ¯ SCRAP â€” Ø­Ø±ÙƒØ© ÙˆØ§Ø­Ø¯Ø© Ù…Ø¬Ù…Ù‘Ø¹Ø©
+    await moveSilver(tx, {
+      branchId,
+      type: SilverType.SCRAP,
+      deltaGrams: totalRefined,
+      reason: 'SCRAP_IN',
+      docType: 'SCRAP_PURCHASE',
+      docId: created.id,
+      userId: req.user!.id,
+      note: `Ø´Ø±Ø§Ø¡ ÙƒØ³Ø± #${created.id}`,
+    });
+
+    return created;
   });
 
-  const newSilver = await prisma.branchSilver.findUnique({ where: { branchId } });
-  if (newSilver) emitToBranch(branchId, 'silver:updated', { silver: toSilverJson(newSilver) });
   emitToBranch(branchId, 'scrap:created', { purchase: serializeScrapPurchase(purchase) });
-
-  res.status(201).json({
-    purchase: serializeScrapPurchase(purchase),
-    silver: newSilver ? toSilverJson(newSilver) : null,
-  });
+  res.status(201).json({ purchase: serializeScrapPurchase(purchase) });
 }
 
 export async function listScrapPurchases(req: Request, res: Response): Promise<void> {
@@ -141,51 +126,47 @@ export async function listScrapPurchases(req: Request, res: Response): Promise<v
   const skip = (page - 1) * limit;
   const from = req.query.from as string | undefined;
   const to = req.query.to as string | undefined;
-  const where = { branchId, ...createdAtRange(from, to) };
 
-  const [total, items] = await Promise.all([
+  const createdAt: Prisma.DateTimeFilter = {};
+  if (from) createdAt.gte = new Date(from);
+  if (to) createdAt.lte = new Date(to);
+
+  const where: Prisma.ScrapPurchaseWhereInput = {
+    branchId,
+    ...(Object.keys(createdAt).length ? { createdAt } : {}),
+  };
+
+  const [total, purchases] = await Promise.all([
     prisma.scrapPurchase.count({ where }),
     prisma.scrapPurchase.findMany({
       where,
       orderBy: { createdAt: 'desc' },
       skip,
       take: limit,
-      include: {
-        user: { select: { id: true, name: true } },
-        items: true,
-      },
+      include: PURCHASE_INCLUDE,
     }),
   ]);
 
   res.json({
-    items: items.map(serializeScrapPurchase),
+    items: purchases.map(serializeScrapPurchase),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) },
   });
 }
 
-// متوسط سعر شراء الكسر للفرع = مجموع أسعار الشراء ÷ مجموع الأوزان بعد التحييف
-export async function computeAvgCostPerGram(branchId: number): Promise<number> {
-  return computeAvgCostByType(branchId, 'KASR');
-}
+// â•â•â•â•â•â•â•â•â•â•â• ØªØ³Ù„ÙŠÙ… ÙØ¶Ø© Ù„ØªØ§Ø¬Ø± â€” Ø®ØµÙ… Ù…Ù† Ø§Ù„Ù…ØµØ¯Ø± + Ø±Ø¨Ø­ Ù„Ø­Ø¸ÙŠ â•â•â•â•â•â•â•â•â•â•â•
 
-export function serializeScrapDelivery(d: {
-  id: number;
-  sourceType: string;
-  weightGrams: Prisma.Decimal;
-  pricePerGram: Prisma.Decimal;
-  total: Prisma.Decimal;
-  avgCostPerGram: Prisma.Decimal;
-  costTotal: Prisma.Decimal;
-  profit: Prisma.Decimal;
-  paymentMethods: unknown;
-  note: string | null;
-  createdAt: Date;
-  userId: number;
-  user?: { id: number; name: string } | null;
-}) {
+const DELIVERY_INCLUDE = {
+  payments: true,
+  user: { select: { id: true, name: true } },
+} satisfies Prisma.ScrapDeliveryInclude;
+
+type DeliveryWithRelations = Prisma.ScrapDeliveryGetPayload<{ include: typeof DELIVERY_INCLUDE }>;
+
+export function serializeScrapDelivery(d: DeliveryWithRelations) {
   return {
     id: d.id,
-    userId: d.userId,
+    branchId: d.branchId,
+    userId: d.userId ?? null,
     user: d.user ?? null,
     sourceType: d.sourceType,
     weightGrams: d.weightGrams.toNumber(),
@@ -194,77 +175,131 @@ export function serializeScrapDelivery(d: {
     avgCostPerGram: d.avgCostPerGram.toNumber(),
     costTotal: d.costTotal.toNumber(),
     profit: d.profit.toNumber(),
-    paymentMethods: (d.paymentMethods as string[]) ?? ['CASH'],
-    note: d.note,
+    note: d.note ?? null,
     createdAt: d.createdAt,
+    paymentMethods: d.payments.map((pay) => pay.method),
+    payments: d.payments.map((pay) => ({
+      id: pay.id,
+      paymentMethod: pay.method,
+      amount: pay.amount.toNumber(),
+    })),
   };
+}
+
+/** Ù…Ø¹Ø§ÙŠÙ†Ø© Ø§Ù„Ø±Ø¨Ø­ Ù‚Ø¨Ù„ Ø§Ù„ØªØ£ÙƒÙŠØ¯ â€” ÙŠØ³ØªØ®Ø¯Ù…Ù‡Ø§ Ø§Ù„ÙˆØ§Ø¬Ù‡Ø© Ù„Ø¹Ø±Ø¶ Ø§Ù„Ù‚ÙŠÙ… Ø§Ù„Ù…ØªÙˆÙ‚Ø¹Ø© */
+export async function previewDelivery(req: Request, res: Response): Promise<void> {
+  const branchId = Number(req.params.id);
+  const sourceType = req.query.sourceType as SilverType;
+  const weightGrams = Number(req.query.weightGrams);
+  const pricePerGram = Number(req.query.pricePerGram);
+
+  if (!['MEN', 'WOMEN', 'SCRAP', 'BULLION'].includes(sourceType)) {
+    throw new AppError(400, 'Ù†ÙˆØ¹ Ø§Ù„Ù…ØµØ¯Ø± ØºÙŠØ± ØµØ§Ù„Ø­');
+  }
+  if (!(weightGrams > 0) || !(pricePerGram > 0)) throw new AppError(400, 'Ù‚ÙŠÙ… ØºÙŠØ± ØµØ§Ù„Ø­Ø©');
+
+  return prisma.$transaction(async (tx) => {
+    // التكلفة تُحسب دائمًا على متوسط شراء الكسر مهما كان نوع رصيد المصدر
+    const avg = await getAvgCostByType(tx, branchId, SilverType.SCRAP);
+    const avgCostPerGram = round2(avg);
+    const total = round2(weightGrams * pricePerGram);
+    const costTotal = round2(weightGrams * avgCostPerGram);
+    res.json({
+      sourceType,
+      weightGrams,
+      pricePerGram,
+      avgCostPerGram,
+      costTotal,
+      total,
+      profit: round2(total - costTotal),
+    });
+  });
+}
+
+/** متوسط تكلفة الغرام — يُستخدم في تسليم الكسر: دائمًا متوسط شراء الكسر */
+export async function avgCostByType(req: Request, res: Response): Promise<void> {
+  const branchId = Number(req.params.id);
+
+  const avg = await prisma.$transaction((tx) => getAvgCostByType(tx, branchId, SilverType.SCRAP));
+  res.json({ avgCostPerGram: round2(avg) });
+}
+
+// متوسطات تكلفة شراء الفضة حسب النوع (رجالي / حريمي / كسر) — تُستخدم لعرض الربح المتوقع أثناء البيع
+export async function avgCostsByCategory(req: Request, res: Response): Promise<void> {
+  const branchId = Number(req.params.id);
+
+  const [men, women, scrap] = await prisma.$transaction(async (tx) => [
+    await getAvgCostByType(tx, branchId, SilverType.MEN),
+    await getAvgCostByType(tx, branchId, SilverType.WOMEN),
+    await getAvgCostByType(tx, branchId, SilverType.SCRAP),
+  ]);
+
+  res.json({
+    men: round2(men),
+    women: round2(women),
+    kasr: round2(scrap),
+    combined: round2(men > 0 && women > 0 ? (men + women) / 2 : men > 0 ? men : women),
+  });
 }
 
 export async function createScrapDelivery(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
-  const { sourceType, weightGrams, pricePerGram, paymentMethods, note } = req.body as CreateScrapDeliveryInput;
-  const weight = round3(weightGrams);
+  const { sourceType, weightGrams, pricePerGram, payments, note } = req.body as CreateScrapDeliveryInput;
 
-  const branch = await prisma.branch.findUnique({
-    where: { id: branchId },
-    include: { silver: true },
-  });
-  if (!branch) throw new AppError(404, 'الفرع غير موجود');
-  if (!branch.silver) throw new AppError(400, 'لا توجد أرصدة فضة لهذا الفرع');
-  const branchSilver = branch.silver;
+  const branch = await prisma.branch.findUnique({ where: { id: branchId } });
+  if (!branch) throw new AppError(404, 'Ø§Ù„ÙØ±Ø¹ ØºÙŠØ± Ù…ÙˆØ¬ÙˆØ¯');
 
-  const sourceCol =
-    sourceType === 'MEN' ? 'menGrams' : sourceType === 'WOMEN' ? 'womenGrams' : 'kasrGrams';
-  const sourceLabel = sourceType === 'MEN' ? 'الرجالي' : sourceType === 'WOMEN' ? 'الحريمي' : 'الكسر';
-  const available = branchSilver[sourceCol].toNumber();
-
-  // متوسط سعر الشراء حسب نوع الفضة المُسلَّم (رجالي/حريمي من فواتير الموردين، كسر من مشتريات الكسر)
-  const avgPrecise = await computeAvgCostByType(branchId, sourceType as 'MEN' | 'WOMEN' | 'KASR');
-  const avgCostPerGram = round2(avgPrecise);
-  const total = round2(weight * pricePerGram);
-  const costTotal = round2(weight * avgCostPerGram);
-  const profit = round2(total - costTotal);
+  const weight = round3(Number(weightGrams));
+  const ppg = round2(Number(pricePerGram));
 
   const delivery = await prisma.$transaction(async (tx) => {
-    const d = await tx.scrapDelivery.create({
+    // التكلفة تُحسب دائمًا على متوسط شراء الكسر مهما كان نوع رصيد المصدر
+    const avg = await getAvgCostByType(tx, branchId, SilverType.SCRAP);
+    const avgCostPerGram = round2(avg);
+    const total = round2(weight * ppg);
+    const costTotal = round2(weight * avgCostPerGram);
+    const profit = round2(total - costTotal);
+
+    const created = await tx.scrapDelivery.create({
       data: {
         branchId,
         userId: req.user!.id,
-        sourceType,
+        sourceType: sourceType as SilverType,
         weightGrams: new Prisma.Decimal(weight),
-        pricePerGram: new Prisma.Decimal(round2(pricePerGram)),
+        pricePerGram: new Prisma.Decimal(ppg),
         total: new Prisma.Decimal(total),
         avgCostPerGram: new Prisma.Decimal(avgCostPerGram),
         costTotal: new Prisma.Decimal(costTotal),
         profit: new Prisma.Decimal(profit),
-        paymentMethods,
         note: note ?? null,
+        payments: {
+          create: payments.map((p) => ({
+            branchId,
+            docType: 'SCRAP_DELIVERY' as const,
+            method: p.paymentMethod,
+            amount: new Prisma.Decimal(round2(Number(p.amount))),
+          })),
+        },
       },
-      include: {
-        user: { select: { id: true, name: true } },
-      },
+      include: DELIVERY_INCLUDE,
     });
 
-    // guarded atomic decrement — the WHERE clause enforces the balance
-    // invariant so concurrent deliveries cannot oversell the same stock
-    const guarded = await tx.branchSilver.updateMany({
-      where: { branchId, [sourceCol]: { gte: weight } },
-      data: { [sourceCol]: { decrement: weight }, updatedBy: req.user!.id },
+    await moveSilver(tx, {
+      branchId,
+      type: sourceType as SilverType,
+      deltaGrams: -weight,
+      reason: 'DELIVERY_OUT',
+      docType: 'SCRAP_DELIVERY',
+      docId: created.id,
+      userId: req.user!.id,
+      note: `ØªØ³Ù„ÙŠÙ… ÙƒØ³Ø± #${created.id}`,
     });
-    if (guarded.count !== 1) {
-      throw new AppError(400, `رصيد الفضة ${sourceLabel} غير كافٍ — المتوفر ${fmt2(available)} جم`);
-    }
-    return d;
+
+    return created;
   });
 
-  const newSilver = await prisma.branchSilver.findUnique({ where: { branchId } });
-  if (newSilver) emitToBranch(branchId, 'silver:updated', { silver: toSilverJson(newSilver) });
   emitToBranch(branchId, 'scrap:delivered', { delivery: serializeScrapDelivery(delivery) });
-
-  res.status(201).json({
-    delivery: serializeScrapDelivery(delivery),
-    silver: newSilver ? toSilverJson(newSilver) : null,
-  });
+  res.status(201).json({ delivery: serializeScrapDelivery(delivery) });
 }
 
 export async function listScrapDeliveries(req: Request, res: Response): Promise<void> {
@@ -274,32 +309,29 @@ export async function listScrapDeliveries(req: Request, res: Response): Promise<
   const skip = (page - 1) * limit;
   const from = req.query.from as string | undefined;
   const to = req.query.to as string | undefined;
-  const where = { branchId, ...createdAtRange(from, to) };
 
-  const [total, items] = await Promise.all([
+  const createdAt: Prisma.DateTimeFilter = {};
+  if (from) createdAt.gte = new Date(from);
+  if (to) createdAt.lte = new Date(to);
+
+  const where: Prisma.ScrapDeliveryWhereInput = {
+    branchId,
+    ...(Object.keys(createdAt).length ? { createdAt } : {}),
+  };
+
+  const [total, deliveries] = await Promise.all([
     prisma.scrapDelivery.count({ where }),
     prisma.scrapDelivery.findMany({
       where,
       orderBy: { createdAt: 'desc' },
       skip,
       take: limit,
-      include: { user: { select: { id: true, name: true } } },
+      include: DELIVERY_INCLUDE,
     }),
   ]);
 
   res.json({
-    items: items.map(serializeScrapDelivery),
+    items: deliveries.map(serializeScrapDelivery),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) },
   });
-}
-
-export async function getScrapAvgCost(req: Request, res: Response): Promise<void> {
-  const branchId = Number(req.params.id);
-  const type = (req.query.type as string | undefined) ?? 'KASR';
-  const avgCostPerGram = round2(await computeAvgCostByType(branchId, type as 'MEN' | 'WOMEN' | 'KASR'));
-  res.json({ avgCostPerGram });
-}
-
-function fmt2(n: number): string {
-  return n.toFixed(2);
 }

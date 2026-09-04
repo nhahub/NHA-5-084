@@ -5,21 +5,20 @@ import { asyncHandler } from '../../lib/asyncHandler.js';
 import {
   completeReservationSchema,
   createSaleSchema,
-  editSaleSchema,
-  listReservationsQuerySchema,
-  listReturnsQuerySchema,
-  listSalesQuerySchema,
-  returnSaleSchema,
+  listSalesSchema,
+  paramSaleItemSchema,
+  paramSaleIdSchema,
+  returnReasonSchema,
+  updateSaleSchema,
 } from './sales.schema.js';
 import {
   completeReservation,
   createSale,
-  editSale,
-  listReservations,
-  listReturns,
+  getSale,
   listSales,
   returnSale,
   returnSaleItem,
+  updateSale,
 } from './sales.controller.js';
 
 const router = Router();
@@ -27,31 +26,34 @@ const router = Router();
 router.use(requireAuth);
 
 router.post('/:id/sales', requireBranchAccess('id'), validate(createSaleSchema), asyncHandler(createSale));
-router.get('/:id/sales', requireBranchAccess('id'), validate(listSalesQuerySchema, 'query'), asyncHandler(listSales));
-router.patch(
-  '/:id/sales/:saleId',
-  requireBranchAccess('id'),
-  validate(editSaleSchema),
-  asyncHandler(editSale),
-);
-router.get('/:id/reservations', requireBranchAccess('id'), validate(listReservationsQuerySchema, 'query'), asyncHandler(listReservations));
-router.get('/:id/returns', requireBranchAccess('id'), validate(listReturnsQuerySchema, 'query'), asyncHandler(listReturns));
+router.get('/:id/sales', requireBranchAccess('id'), validate(listSalesSchema, 'query'), asyncHandler(listSales));
+router.get('/:id/sales/:saleId', requireBranchAccess('id'), validate(paramSaleIdSchema, 'params'), asyncHandler(getSale));
+router.patch('/:id/sales/:saleId', requireBranchAccess('id'), validate(paramSaleIdSchema, 'params'), validate(updateSaleSchema), asyncHandler(updateSale));
+
+// إتمام حجز — تسديد المتبقي وتحويل الحالة إلى COMPLETED
 router.post(
   '/:id/sales/:saleId/complete',
   requireBranchAccess('id'),
+  validate(paramSaleIdSchema, 'params'),
   validate(completeReservationSchema),
   asyncHandler(completeReservation),
 );
+
+// إرجاع نهائي كامل
 router.post(
   '/:id/sales/:saleId/return',
   requireBranchAccess('id'),
-  validate(returnSaleSchema),
+  validate(paramSaleIdSchema, 'params'),
+  validate(returnReasonSchema),
   asyncHandler(returnSale),
 );
+
+// إرجاع صنف واحد داخل الفاتورة
 router.post(
   '/:id/sales/:saleId/items/:itemId/return',
   requireBranchAccess('id'),
-  validate(returnSaleSchema),
+  validate(paramSaleItemSchema, 'params'),
+  validate(returnReasonSchema),
   asyncHandler(returnSaleItem),
 );
 

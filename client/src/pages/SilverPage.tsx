@@ -1,13 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowRight, ArrowLeftRight, Coins, History, Loader2, Plus, Save, Scale, X } from 'lucide-react'
+import {
+  ArrowLeftRight,
+  ArrowRight,
+  History,
+  Loader2,
+  Plus,
+  Save,
+  Scale,
+  Settings2,
+  UserRound,
+  X,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { useBranches } from '@/lib/useBranches'
 import { getSocket } from '@/lib/socket'
 import { useAuth } from '@/lib/auth'
-import type { ConvertSilverInput, Silver, SilverLog, SilverPurchaseInput, SilverSource } from '@/lib/types'
+import type { ConvertSilverInput, Silver, SilverLog, SilverPurchaseInput, SilverSource, BullionType } from '@/lib/types'
 import { SILVER_LOG_REASON_LABELS, SILVER_SOURCE_LABELS } from '@/lib/types'
+import { fmtNumber as fm } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -23,21 +35,56 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import BullionCard from '@/components/BullionCard'
 
-const fields = [
+const fmt3 = (n: number) => fm(n, 3)
+const fmtMoney = (n: number) => fm(n, 2)
+
+const editFields = [
   { key: 'menGrams' as const, label: 'فضة رجالي (مشتراة من المورد)', step: '0.001' },
   { key: 'womenGrams' as const, label: 'فضة حريمي (مشتراة من المورد)', step: '0.001' },
   { key: 'kasrGrams' as const, label: 'كسر (مشتراة من العملاء)', step: '0.001' },
 ]
 
-function fmt3(n: number): string {
-  return (
-    Math.round((n + Math.abs(n) * 1e-12) * 1000) / 1000
-  ).toLocaleString('ar-EG', { maximumFractionDigits: 3 })
-}
-
 interface TransferItem {
   type: SilverSource
   weight: string
+}
+
+interface BullionTransferRow {
+  bullionTypeId: string
+  weight: string
+  count: string
+}
+
+const EMPTY_BULLION_ROW: BullionTransferRow = { bullionTypeId: '', weight: '', count: '' }
+
+function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+}: {
+  value: T
+  options: { value: T; label: string }[]
+  onChange: (v: T) => void
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          onClick={() => onChange(o.value)}
+          aria-pressed={value === o.value}
+          className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+            value === o.value
+              ? 'bg-background text-foreground shadow-sm'
+              : 'text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
 }
 
 export default function SilverPage() {
@@ -49,44 +96,76 @@ export default function SilverPage() {
   const [form, setForm] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [updating, setUpdating] = useState(false)
+
+  // سجل الأرصدة مع ترقيم الصفحات
   const [log, setLog] = useState<SilverLog[]>([])
   const [logLoading, setLogLoading] = useState(true)
-  const [transferTo, setTransferTo] = useState('')
-  const [transferItems, setTransferItems] = useState<TransferItem[]>([
-    { type: 'MEN', weight: '' },
-    { type: 'WOMEN', weight: '' },
-  ])
-  const [transferring, setTransferring] = useState(false)
+  const [logPage, setLogPage] = useState(1)
+  const [logTotal, setLogTotal] = useState(0)
+  const [logPages, setLogPages] = useState(1)
+  const [netGrams, setNetGrams] = useState(0)
+  const LOG_PAGE_SIZE = 15
+
+  // إضافة / تعديل الفضة
+  const [addMode, setAddMode] = useState<'edit' | 'purchase'>('edit')
   const [purchaseType, setPurchaseType] = useState<SilverPurchaseInput['type']>('MEN')
   const [purchaseWeight, setPurchaseWeight] = useState('')
   const [purchasePrice, setPurchasePrice] = useState('')
   const [purchaseNote, setPurchaseNote] = useState('')
   const [purchasing, setPurchasing] = useState(false)
+
+  // تحويل الكسر
   const [convWeight, setConvWeight] = useState('')
   const [convTo, setConvTo] = useState<ConvertSilverInput['toType']>('WOMEN')
-  const [convKasrPpg, setConvKasrPpg] = useState('')
   const [convTargetPpg, setConvTargetPpg] = useState('')
   const [convNote, setConvNote] = useState('')
   const [converting, setConverting] = useState(false)
 
+  // تحويل بين الفروع (فضة أو سبائك)
+  const [transferKind, setTransferKind] = useState<'silver' | 'bullion'>('silver')
+  const [transferTo, setTransferTo] = useState('')
+  const [transferItems, setTransferItems] = useState<TransferItem[]>([
+    { type: 'MEN', weight: '' },
+    { type: 'WOMEN', weight: '' },
+  ])
+  const [transferRows, setTransferRows] = useState<BullionTransferRow[]>([{ ...EMPTY_BULLION_ROW }])
+  const [transferring, setTransferring] = useState(false)
+  const [bullionTypes, setBullionTypes] = useState<BullionType[]>([])
+
   const branch = useMemo(() => branches.find((b) => b.id === id), [branches, id])
   const isAdmin = user?.role === 'ADMIN'
 
-  const loadLog = useCallback(async () => {
-    if (!Number.isInteger(id) || id <= 0) return
-    setLogLoading(true)
-    try {
-      const res = await api.get<{ items: SilverLog[] }>(`/branches/${id}/silver/log?limit=50`)
-      setLog(res.items)
-    } catch {
-      /* ignore */
-    } finally {
-      setLogLoading(false)
-    }
-  }, [id])
+  const totals = useMemo(() => {
+    const men = silver?.menGrams ?? 0
+    const women = silver?.womenGrams ?? 0
+    const kasr = silver?.kasrGrams ?? 0
+    return { men, women, kasr, total: men + women + kasr }
+  }, [silver])
+
+  const loadLog = useCallback(
+    async (page = 1) => {
+      if (!Number.isInteger(id) || id <= 0) return
+      setLogLoading(true)
+      try {
+        const res = await api.get<{ items: SilverLog[]; netGrams: number; pagination: { page: number; limit: number; total: number; pages: number } }>(
+          `/branches/${id}/silver/movements?page=${page}&limit=${LOG_PAGE_SIZE}`,
+        )
+        setLog(res.items)
+        setNetGrams(res.netGrams ?? 0)
+        setLogTotal(res.pagination.total)
+        setLogPages(Math.max(1, res.pagination.pages))
+        setLogPage(page)
+      } catch {
+        /* ignore */
+      } finally {
+        setLogLoading(false)
+      }
+    },
+    [id],
+  )
 
   useEffect(() => {
-    loadLog()
+    loadLog(1)
   }, [loadLog])
 
   useEffect(() => {
@@ -99,6 +178,13 @@ export default function SilverPage() {
       })
     }
   }, [branch])
+
+  useEffect(() => {
+    api
+      .get<{ items: BullionType[] }>('/catalog/bullion-types')
+      .then((res) => setBullionTypes(res.items))
+      .catch(() => {})
+  }, [])
 
   useEffect(() => {
     const s = getSocket()
@@ -120,19 +206,34 @@ export default function SilverPage() {
     }
   }, [id])
 
+  function setTransferItem(i: number, patch: Partial<TransferItem>) {
+    setTransferItems((prev) => prev.map((it, idx) => (idx === i ? { ...it, ...patch } : it)))
+  }
+
+  function setTransferRow(i: number, patch: Partial<BullionTransferRow>) {
+    setTransferRows((prev) => prev.map((r, idx) => (idx === i ? { ...r, ...patch } : r)))
+  }
+
+  // ═══════════════ تعديل الأرصدة يدوياً ═══════════════
   async function handleSave(e: React.FormEvent) {
     e.preventDefault()
     setSaving(true)
     try {
-      const body: Partial<Record<string, number>> = {}
-      for (const f of fields) {
-        const v = Number(form[f.key])
-        if (!Number.isNaN(v) && v >= 0) body[f.key] = v
+      const typeMap: Record<string, 'MEN' | 'WOMEN' | 'SCRAP'> = {
+        menGrams: 'MEN',
+        womenGrams: 'WOMEN',
+        kasrGrams: 'SCRAP',
       }
-      const res = await api.patch<{ silver: Silver }>(`/branches/${id}/silver`, body)
-      setSilver(res.silver)
+      for (const f of editFields) {
+        const v = Number(form[f.key])
+        if (Number.isNaN(v) || v < 0) continue
+        await api.patch<{ stock: { currentGrams: number } }>(`/branches/${id}/silver-stocks/${typeMap[f.key]}`, {
+          currentGrams: v,
+        })
+      }
+      await refreshBranches()
       toast.success('تم حفظ أرصدة الفضة')
-      loadLog()
+      loadLog(1)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'تعذر الحفظ')
     } finally {
@@ -140,42 +241,7 @@ export default function SilverPage() {
     }
   }
 
-  function setTransferItem(i: number, patch: Partial<TransferItem>) {
-    setTransferItems((prev) => prev.map((it, idx) => (idx === i ? { ...it, ...patch } : it)))
-  }
-
-  async function handleTransfer(e: React.FormEvent) {
-    e.preventDefault()
-    if (!transferTo) {
-      toast.error('اختر الفرع الوجهة')
-      return
-    }
-    const items = transferItems.filter((it) => Number(it.weight) > 0)
-    if (items.length === 0) {
-      toast.error('أدخل وزناً واحداً على الأقل')
-      return
-    }
-    setTransferring(true)
-    try {
-      const res = await api.post<{ from: Silver; to: Silver }>(`/branches/${id}/silver/transfer`, {
-        toBranchId: Number(transferTo),
-        items: items.map((it) => ({ type: it.type, weightGrams: Number(it.weight) })),
-      })
-      setSilver(res.from)
-      toast.success('تم تحويل الفضة للفرع الآخر')
-      setTransferTo('')
-      setTransferItems([
-        { type: 'MEN', weight: '' },
-        { type: 'WOMEN', weight: '' },
-      ])
-      loadLog()
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'تعذر التحويل')
-    } finally {
-      setTransferring(false)
-    }
-  }
-
+  // ═══════════════ إضافة فضة بسعر الجرام ═══════════════
   async function handleAddPurchase(e: React.FormEvent) {
     e.preventDefault()
     const weight = Number(purchaseWeight)
@@ -190,19 +256,19 @@ export default function SilverPage() {
     }
     setPurchasing(true)
     try {
-      const body: SilverPurchaseInput = {
-        type: purchaseType,
-        weightGrams: weight,
+      const res = await api.post<{ stock: { currentGrams: number } }>(`/branches/${id}/silver/adjust`, {
+        type: purchaseType === 'KASR' ? 'SCRAP' : purchaseType,
+        deltaGrams: weight,
         pricePerGram: ppg,
         note: purchaseNote.trim() || undefined,
-      }
-      const res = await api.post<{ silver: Silver }>(`/branches/${id}/silver/purchases`, body)
-      setSilver(res.silver)
+      })
+      if (silver)
+        setSilver({ ...silver, [purchaseType === 'KASR' ? 'kasrGrams' : `${purchaseType.toLowerCase()}Grams`]: res.stock.currentGrams })
       toast.success('تم إضافة وزن الفضة وتسجيل سعر الجرام')
       setPurchaseWeight('')
       setPurchasePrice('')
       setPurchaseNote('')
-      loadLog()
+      loadLog(1)
       refreshBranches()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'تعذر الإضافة')
@@ -211,45 +277,97 @@ export default function SilverPage() {
     }
   }
 
+  // ═══════════════ تحويل الكسر ═══════════════
   async function handleConvert(e: React.FormEvent) {
     e.preventDefault()
     const weight = Number(convWeight)
-    const kasrPpg = Number(convKasrPpg)
     const targetPpg = Number(convTargetPpg)
     if (!(weight > 0)) {
       toast.error('أدخل وزن التحويل')
       return
     }
-    if (!(kasrPpg >= 0)) {
-      toast.error('أدخل سعر جرام الكسر')
-      return
-    }
-    if (!(targetPpg >= 0)) {
-      toast.error('أدخل سعر جرام الهدف')
+    if (!(targetPpg > 0)) {
+      toast.error('أدخل سعر جرام التحويل')
       return
     }
     setConverting(true)
     try {
-      const body: ConvertSilverInput = {
-        weightGrams: weight,
+      const res = await api.post<{ conversion: { toType: 'MEN' | 'WOMEN' } }>(`/branches/${id}/silver/convert`, {
+        gramsIn: weight,
         toType: convTo,
-        pricePerGramKasr: kasrPpg,
         pricePerGramTarget: targetPpg,
         note: convNote.trim() || undefined,
-      }
-      const res = await api.post<{ silver: Silver }>(`/branches/${id}/silver/convert`, body)
-      setSilver(res.silver)
+      })
+      if (silver)
+        setSilver({
+          ...silver,
+          kasrGrams: Math.max(0, silver.kasrGrams - weight),
+          [`${res.conversion.toType.toLowerCase()}Grams`]: (silver[`${res.conversion.toType.toLowerCase()}Grams` as 'menGrams' | 'womenGrams'] ?? 0) + weight,
+        })
       toast.success('تم تحويل الكسر وتسجيل سعر الجرام للمتوسط')
       setConvWeight('')
-      setConvKasrPpg('')
       setConvTargetPpg('')
       setConvNote('')
-      loadLog()
+      loadLog(1)
       refreshBranches()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'تعذر التحويل')
     } finally {
       setConverting(false)
+    }
+  }
+
+  // ═══════════════ تحويل بين الفروع (فضة أو سبائك) ═══════════════
+  async function handleTransfer(e: React.FormEvent) {
+    e.preventDefault()
+    if (!transferTo) {
+      toast.error('اختر الفرع الوجهة')
+      return
+    }
+    setTransferring(true)
+    try {
+      if (transferKind === 'silver') {
+        const items = transferItems.filter((it) => Number(it.weight) > 0)
+        if (items.length === 0) {
+          toast.error('أدخل وزناً واحداً على الأقل')
+          return
+        }
+        const res = await api.post<{ transfer: { from?: Silver; to?: Silver } }>(`/branches/${id}/silver/transfer`, {
+          toBranchId: Number(transferTo),
+          lines: items.map((it) => ({ type: it.type === 'KASR' ? 'SCRAP' : it.type, grams: Number(it.weight) })),
+        })
+        if (res.transfer.from) setSilver(res.transfer.from)
+        toast.success('تم تحويل الفضة للفرع الآخر')
+        setTransferItems([
+          { type: 'MEN', weight: '' },
+          { type: 'WOMEN', weight: '' },
+        ])
+      } else {
+        const items = transferRows
+          .map((r) => ({
+            bullionTypeId: Number(r.bullionTypeId),
+            weightPerBullion: Number(r.weight),
+            count: Number(r.count),
+          }))
+          .filter((r) => r.bullionTypeId > 0 && r.weightPerBullion > 0 && r.count > 0)
+        if (items.length === 0) {
+          toast.error('أدخل صنفاً واحداً على الأقل للتحويل')
+          return
+        }
+        await api.post(`/branches/${id}/bullions/transfer`, {
+          toBranchId: Number(transferTo),
+          items,
+        })
+        toast.success('تم تحويل السبائك للفرع الآخر')
+        setTransferRows([{ ...EMPTY_BULLION_ROW }])
+      }
+      setTransferTo('')
+      loadLog(1)
+      refreshBranches()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'تعذر التحويل')
+    } finally {
+      setTransferring(false)
     }
   }
 
@@ -287,7 +405,7 @@ export default function SilverPage() {
           </Button>
           <h1 className="flex items-center gap-2 text-2xl font-bold">
             <Scale className="h-6 w-6" />
-            أرصدة الفضة — {branch.name}
+            مخزون الفضة — {branch.name}
           </h1>
         </div>
         {updating && (
@@ -297,125 +415,155 @@ export default function SilverPage() {
         )}
       </div>
 
-      <Card className={updating ? 'ring-2 ring-emerald-300' : ''}>
-        <form onSubmit={handleSave}>
-          <CardHeader>
-            <CardTitle className="text-base">تعديل الأرصدة (بالجرام)</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {fields.map((f) => (
-              <div key={f.key} className="space-y-2">
-                <Label htmlFor={f.key}>{f.label}</Label>
-                <Input
-                  id={f.key}
-                  dir="ltr"
-                  type="number"
-                  min={0}
-                  step={f.step}
-                  value={form[f.key] ?? ''}
-                  onChange={(e) => setForm((p) => ({ ...p, [f.key]: e.target.value }))}
-                />
-              </div>
-            ))}
-            {silver?.updatedAt && (
-              <p className="text-xs text-muted-foreground">
-                آخر تحديث: {new Date(silver.updatedAt).toLocaleString('ar-EG')} · بواسطة{' '}
-                {silver.updatedBy ? `#${silver.updatedBy}` : 'النظام'}
+      {/* بطاقات الأرصدة الحالية */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {[
+          { label: 'فضة رجالي', value: totals.men },
+          { label: 'فضة حريمي', value: totals.women },
+          { label: 'كسر', value: totals.kasr },
+        ].map((t) => (
+          <Card key={t.label} className={updating ? 'ring-2 ring-emerald-300' : ''}>
+            <CardContent className="space-y-1 p-4">
+              <p className="text-xs text-muted-foreground">{t.label}</p>
+              <p dir="ltr" className="text-xl font-bold tabular-nums">
+                {fmt3(t.value)}
+                <span className="ms-1 text-xs font-normal text-muted-foreground">جم</span>
               </p>
-            )}
-          </CardContent>
-          <CardContent className="pt-0">
-            <Button type="submit" className="w-full" disabled={saving}>
-              <Save className="h-4 w-4" />
-              {saving ? 'جارٍ الحفظ...' : 'حفظ الأرصدة'}
-            </Button>
-          </CardContent>
-        </form>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+      <Card>
+        <CardContent className="flex flex-wrap items-center justify-between gap-2 p-4">
+          <p className="text-sm text-muted-foreground">إجمالي رصيد الفضة بالفرع</p>
+          <p dir="ltr" className="text-lg font-bold tabular-nums">
+            {fmt3(totals.total)} جم
+          </p>
+        </CardContent>
       </Card>
 
+      {/* إضافة / تعديل الفضة */}
       {isAdmin && (
         <Card>
-          <form onSubmit={handleAddPurchase}>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <Coins className="h-4 w-4 text-primary" />
-                إضافة وزن الفضة بسعر الجرام
-              </CardTitle>
-              <p className="text-xs text-muted-foreground">
-                اختر النوع وأدخل الوزن وسعر الجرام — يُحفظ السعر ويُحتسب في متوسط سعر شراء الفضة بالفرع.
-              </p>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div className="space-y-2">
-                  <Label>نوع الفضة</Label>
-                  <Select value={purchaseType} onValueChange={(t) => setPurchaseType(t as SilverPurchaseInput['type'])}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="MEN">رجالي</SelectItem>
-                      <SelectItem value="WOMEN">حريمي</SelectItem>
-                      <SelectItem value="KASR">كسر</SelectItem>
-                    </SelectContent>
-                  </Select>
+          <CardHeader className="space-y-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Settings2 className="h-4 w-4 text-primary" />
+              إدارة الفضة
+            </CardTitle>
+            <Segmented
+              value={addMode}
+              onChange={setAddMode}
+              options={[
+                { value: 'edit', label: 'تعديل يدوي للأرصدة' },
+                { value: 'purchase', label: 'إضافة بسعر الجرام' },
+              ]}
+            />
+          </CardHeader>
+
+          {addMode === 'edit' ? (
+            <form onSubmit={handleSave}>
+              <CardContent className="space-y-3">
+                {editFields.map((f) => (
+                  <div key={f.key} className="grid grid-cols-1 gap-1 sm:grid-cols-[1fr_10rem] sm:items-center sm:gap-3">
+                    <Label htmlFor={f.key} className="sm:pt-0">
+                      {f.label}
+                    </Label>
+                    <Input
+                      id={f.key}
+                      dir="ltr"
+                      type="number"
+                      min={0}
+                      step={f.step}
+                      value={form[f.key] ?? ''}
+                      onChange={(e) => setForm((p) => ({ ...p, [f.key]: e.target.value }))}
+                    />
+                  </div>
+                ))}
+                {silver?.updatedAt && (
+                  <p className="text-xs text-muted-foreground">
+                    آخر تحديث: {new Date(silver.updatedAt).toLocaleString('ar-EG')} · بواسطة{' '}
+                    {silver.updatedBy ? `#${silver.updatedBy}` : 'النظام'}
+                  </p>
+                )}
+              </CardContent>
+              <CardContent className="pt-0">
+                <Button type="submit" className="w-full" disabled={saving}>
+                  <Save className="h-4 w-4" />
+                  {saving ? 'جارٍ الحفظ...' : 'حفظ الأرصدة'}
+                </Button>
+              </CardContent>
+            </form>
+          ) : (
+            <form onSubmit={handleAddPurchase}>
+              <CardContent className="space-y-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <Label>نوع الفضة</Label>
+                    <Select value={purchaseType} onValueChange={(t) => setPurchaseType(t as SilverPurchaseInput['type'])}>
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="MEN">رجالي</SelectItem>
+                        <SelectItem value="WOMEN">حريمي</SelectItem>
+                        <SelectItem value="KASR">كسر</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="purchase-weight">الوزن المضاف (جم)</Label>
+                    <Input
+                      id="purchase-weight"
+                      dir="ltr"
+                      type="number"
+                      min={0}
+                      step="0.001"
+                      value={purchaseWeight}
+                      onChange={(e) => setPurchaseWeight(e.target.value)}
+                      placeholder="مثال: 100"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="purchase-price">سعر الجرام (جنيه)</Label>
+                    <Input
+                      id="purchase-price"
+                      dir="ltr"
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={purchasePrice}
+                      onChange={(e) => setPurchasePrice(e.target.value)}
+                      placeholder="مثال: 2,000"
+                    />
+                  </div>
                 </div>
-                <div className="space-y-2">
-                  <Label htmlFor="purchase-weight">الوزن المضاف (جم)</Label>
+                <div className="space-y-1.5">
+                  <Label htmlFor="purchase-note">ملاحظة (اختياري)</Label>
                   <Input
-                    id="purchase-weight"
-                    dir="ltr"
-                    type="number"
-                    min={0}
-                    step="0.001"
-                    value={purchaseWeight}
-                    onChange={(e) => setPurchaseWeight(e.target.value)}
-                    placeholder="مثال: 100"
+                    id="purchase-note"
+                    value={purchaseNote}
+                    onChange={(e) => setPurchaseNote(e.target.value)}
+                    placeholder="مثال: شراء دفعة من السوق"
                   />
                 </div>
-                <div className="space-y-2">
-                  <Label htmlFor="purchase-price">سعر الجرام (جنيه)</Label>
-                  <Input
-                    id="purchase-price"
-                    dir="ltr"
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={purchasePrice}
-                    onChange={(e) => setPurchasePrice(e.target.value)}
-                    placeholder="مثال: 2000"
-                  />
-                </div>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="purchase-note">ملاحظة (اختياري)</Label>
-                <Input
-                  id="purchase-note"
-                  value={purchaseNote}
-                  onChange={(e) => setPurchaseNote(e.target.value)}
-                  placeholder="مثال: شراء دفعة من السوق"
-                />
-              </div>
-              {Number(purchaseWeight) > 0 && Number(purchasePrice) >= 0 && (
-                <p dir="ltr" className="text-sm font-semibold tabular-nums text-primary">
-                  الإجمالي:{' '}
-                  {(Math.round(Number(purchaseWeight) * Number(purchasePrice) * 100) / 100).toLocaleString('ar-EG', {
-                    maximumFractionDigits: 2,
-                  })}{' '}
-                  جنيه
-                </p>
-              )}
-            </CardContent>
-            <CardContent className="pt-0">
-              <Button type="submit" className="w-full" disabled={purchasing}>
-                {purchasing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-                {purchasing ? 'جارٍ الإضافة...' : 'إضافة الوزن'}
-              </Button>
-            </CardContent>
-          </form>
+                {Number(purchaseWeight) > 0 && Number(purchasePrice) >= 0 && (
+                  <p dir="ltr" className="text-sm font-semibold tabular-nums text-primary">
+                    الإجمالي: {fmtMoney(Math.round(Number(purchaseWeight) * Number(purchasePrice) * 100) / 100)} جنيه
+                  </p>
+                )}
+              </CardContent>
+              <CardContent className="pt-0">
+                <Button type="submit" className="w-full" disabled={purchasing}>
+                  {purchasing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                  {purchasing ? 'جارٍ الإضافة...' : 'إضافة الوزن'}
+                </Button>
+              </CardContent>
+            </form>
+          )}
         </Card>
       )}
 
+      {/* تحويل الكسر */}
       {isAdmin && (
         <Card>
           <form onSubmit={handleConvert}>
@@ -425,13 +573,13 @@ export default function SilverPage() {
                 تحويل كسر إلى حريمي / رجالي
               </CardTitle>
               <p className="text-xs text-muted-foreground">
-                يُخصم الوزن من الكسر ويُضاف للهدف — ويُسجل سعر جرام الهدف ليدخل في حساب متوسط شراء الرجالي
-                والحريمي كل نوع بمفرده وكلاهما معاً.
+                أَدخل الوزن المحوَّل والنوع الهدف وسعر جرام التحويل — يُخصم الوزن من الكسر ويُضاف للهدف، ويُسجَّل سعر
+                الجرام ليدخل في حساب متوسط شراء {convTo === 'WOMEN' ? 'الحريمي' : 'الرجالي'}.
               </p>
             </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-2">
+            <CardContent className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
                   <Label htmlFor="conv-weight">الوزن المحول (جم)</Label>
                   <Input
                     id="conv-weight"
@@ -444,7 +592,7 @@ export default function SilverPage() {
                     placeholder="مثال: 50"
                   />
                 </div>
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   <Label>التحويل إلى</Label>
                   <Select value={convTo} onValueChange={(t) => setConvTo(t as ConvertSilverInput['toType'])}>
                     <SelectTrigger>
@@ -456,21 +604,8 @@ export default function SilverPage() {
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="space-y-2">
-                  <Label htmlFor="conv-kasr-ppg">سعر جرام الكسر (جنيه)</Label>
-                  <Input
-                    id="conv-kasr-ppg"
-                    dir="ltr"
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={convKasrPpg}
-                    onChange={(e) => setConvKasrPpg(e.target.value)}
-                    placeholder="مثال: 1800"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="conv-target-ppg">سعر جرام {convTo === 'WOMEN' ? 'الحريمي' : 'الرجالي'} (جنيه)</Label>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="conv-target-ppg">سعر جرام التحويل — {convTo === 'WOMEN' ? 'الحريمي' : 'الرجالي'} (جنيه)</Label>
                   <Input
                     id="conv-target-ppg"
                     dir="ltr"
@@ -479,11 +614,14 @@ export default function SilverPage() {
                     step="0.01"
                     value={convTargetPpg}
                     onChange={(e) => setConvTargetPpg(e.target.value)}
-                    placeholder="مثال: 2000"
+                    placeholder="مثال: 2,000"
                   />
+                  <p className="text-[11px] text-muted-foreground">
+                    يُسجَّل هذا السعر ضمن حساب متوسط شراء {convTo === 'WOMEN' ? 'الحريمي' : 'الرجالي'}.
+                  </p>
                 </div>
               </div>
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 <Label htmlFor="conv-note">ملاحظة (اختياري)</Label>
                 <Input
                   id="conv-note"
@@ -492,13 +630,6 @@ export default function SilverPage() {
                   placeholder="مثال: تحويل دفعة من الشغل"
                 />
               </div>
-              {Number(convWeight) > 0 && (
-                <p className="text-sm font-semibold text-primary">
-                  سيُخصم {fmt3(Number(convWeight))} جم من الكسر ويُضاف إلى {convTo === 'WOMEN' ? 'الحريمي' : 'الرجالي'} —{' '}
-                  {Number(convTargetPpg) > 0 &&
-                    `إجمالي مسجل للمتوسط: ${(Math.round(Number(convWeight) * Number(convTargetPpg) * 100) / 100).toLocaleString('ar-EG', { maximumFractionDigits: 2 })} جنيه`}
-                </p>
-              )}
             </CardContent>
             <CardContent className="pt-0">
               <Button type="submit" className="w-full" disabled={converting}>
@@ -510,19 +641,26 @@ export default function SilverPage() {
         </Card>
       )}
 
-      <BullionCard branchId={id} isAdmin={isAdmin} branches={branches} />
-
+      {/* تحويل الفضة / السبائك بين الفروع */}
       {isAdmin && (
         <Card>
+          <CardHeader className="space-y-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ArrowLeftRight className="h-4 w-4 text-primary" />
+              تحويل لفرع آخر
+            </CardTitle>
+            <Segmented
+              value={transferKind}
+              onChange={setTransferKind}
+              options={[
+                { value: 'silver', label: 'فضة مشغولات' },
+                { value: 'bullion', label: 'سبائك' },
+              ]}
+            />
+          </CardHeader>
           <form onSubmit={handleTransfer}>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <ArrowLeftRight className="h-4 w-4" />
-                تحويل فضة لفرع آخر
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="space-y-2">
+            <CardContent className="space-y-3">
+              <div className="space-y-1.5">
                 <Label>الفرع الوجهة</Label>
                 <Select value={transferTo} onValueChange={setTransferTo}>
                   <SelectTrigger>
@@ -539,76 +677,152 @@ export default function SilverPage() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-2">
-                <Label>الأصناف المرسلة</Label>
-                {transferItems.map((it, i) => (
-                  <div key={i} className="flex items-end gap-2">
-                    <div className="flex-1 space-y-1">
-                      <Label>النوع</Label>
-                      <Select
-                        value={it.type}
-                        onValueChange={(t) => setTransferItem(i, { type: t as SilverSource })}
+
+              {transferKind === 'silver' ? (
+                <div className="space-y-2">
+                  <Label>الأصناف المرسلة</Label>
+                  {transferItems.map((it, i) => (
+                    <div key={i} className="flex flex-wrap items-end gap-2">
+                      <div className="min-w-[7rem] flex-1 space-y-1">
+                        <Label>النوع</Label>
+                        <Select value={it.type} onValueChange={(t) => setTransferItem(i, { type: t as SilverSource })}>
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="MEN">رجالي</SelectItem>
+                            <SelectItem value="WOMEN">حريمي</SelectItem>
+                            <SelectItem value="KASR">كسر</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="min-w-[7rem] flex-1 space-y-1">
+                        <Label>الوزن (جم)</Label>
+                        <Input
+                          dir="ltr"
+                          type="number"
+                          min={0}
+                          step="0.001"
+                          value={it.weight}
+                          onChange={(e) => setTransferItem(i, { weight: e.target.value })}
+                          placeholder="مثال: 100"
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => setTransferItems((prev) => prev.filter((_, idx) => idx !== i))}
                       >
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="MEN">رجالي</SelectItem>
-                          <SelectItem value="WOMEN">حريمي</SelectItem>
-                          <SelectItem value="KASR">كسر</SelectItem>
-                        </SelectContent>
-                      </Select>
+                        <X className="h-4 w-4" />
+                      </Button>
                     </div>
-                    <div className="flex-1 space-y-1">
-                      <Label>الوزن (جم)</Label>
-                      <Input
-                        dir="ltr"
-                        type="number"
-                        min={0}
-                        step="0.001"
-                        value={it.weight}
-                        onChange={(e) => setTransferItem(i, { weight: e.target.value })}
-                        placeholder="مثال: 100"
-                      />
+                  ))}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="w-full gap-2"
+                    onClick={() => setTransferItems((prev) => [...prev, { type: 'MEN', weight: '' }])}
+                  >
+                    <Plus className="h-4 w-4" />
+                    إضافة صنف
+                  </Button>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <Label>السبائك المرسلة</Label>
+                  {transferRows.map((r, i) => (
+                    <div key={i} className="flex flex-wrap items-end gap-2">
+                      <div className="min-w-[8rem] flex-[2] space-y-1">
+                        <Label>نوع السبيكة</Label>
+                        <Select value={r.bullionTypeId} onValueChange={(v) => setTransferRow(i, { bullionTypeId: v })}>
+                          <SelectTrigger>
+                            <SelectValue placeholder="اختر النوع" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {bullionTypes.map((bt) => (
+                              <SelectItem key={bt.id} value={String(bt.id)}>
+                                {bt.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="min-w-[6rem] flex-1 space-y-1">
+                        <Label>الوزن (جم)</Label>
+                        <Input
+                          dir="ltr"
+                          type="number"
+                          min={0}
+                          step="0.001"
+                          value={r.weight}
+                          onChange={(e) => setTransferRow(i, { weight: e.target.value })}
+                          placeholder="100"
+                        />
+                      </div>
+                      <div className="min-w-[5rem] flex-1 space-y-1">
+                        <Label>العدد</Label>
+                        <Input
+                          dir="ltr"
+                          type="number"
+                          min={1}
+                          step={1}
+                          value={r.count}
+                          onChange={(e) => setTransferRow(i, { count: e.target.value })}
+                          placeholder="5"
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => setTransferRows((prev) => prev.filter((_, idx) => idx !== i))}
+                      >
+                        <X className="h-4 w-4" />
+                      </Button>
                     </div>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => setTransferItems((prev) => prev.filter((_, idx) => idx !== i))}
-                    >
-                      <X className="h-4 w-4" />
-                    </Button>
-                  </div>
-                ))}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="w-full gap-2"
-                  onClick={() =>
-                    setTransferItems((prev) => [...prev, { type: 'MEN', weight: '' }])
-                  }
-                >
-                  <Plus className="h-4 w-4" />
-                  إضافة صنف
-                </Button>
-              </div>
+                  ))}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="w-full gap-2"
+                    onClick={() => setTransferRows((prev) => [...prev, { ...EMPTY_BULLION_ROW }])}
+                  >
+                    <Plus className="h-4 w-4" />
+                    إضافة صنف
+                  </Button>
+                </div>
+              )}
+
               <Button type="submit" className="w-full" disabled={transferring}>
                 {transferring && <Loader2 className="h-4 w-4 animate-spin" />}
                 <ArrowLeftRight className="h-4 w-4" />
-                تحويل الفضة
+                {transferKind === 'silver' ? 'تحويل الفضة' : 'تحويل السبائك'}
               </Button>
             </CardContent>
           </form>
         </Card>
       )}
 
+      <BullionCard branchId={id} isAdmin={isAdmin} bullionTypes={bullionTypes} />
+
+      {/* سجل حركة الأرصدة */}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
             <History className="h-4 w-4" />
-            سجل الأرصدة
+            سجل حركة الأرصدة
+            {!logLoading && log.length > 0 && (
+              <Badge variant={netGrams >= 0 ? 'secondary' : 'outline'} className="tabular-nums">
+                صافي الصفحة {netGrams >= 0 ? '+' : '−'}
+                {fmt3(Math.abs(netGrams))} جم
+              </Badge>
+            )}
+            <Badge variant="secondary" className="ms-auto tabular-nums">
+              {logTotal} حركة
+            </Badge>
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-2">
@@ -617,43 +831,64 @@ export default function SilverPage() {
           ) : log.length === 0 ? (
             <p className="py-6 text-center text-sm text-muted-foreground">لا توجد حركات مسجلة بعد</p>
           ) : (
-            log.map((l) => {
-              const positive = l.deltaGrams >= 0
-              return (
-                <div
-                  key={l.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2"
-                >
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <span
-                      className={
-                        positive
-                          ? 'font-bold tabular-nums text-emerald-600'
-                          : 'font-bold tabular-nums text-red-600'
-                      }
-                    >
-                      {positive ? '+' : '−'}
-                      {fmt3(Math.abs(l.deltaGrams))} جم
+            <>
+              {log.map((l) => {
+                const positive = l.deltaGrams >= 0
+                return (
+                  <div
+                    key={l.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2"
+                  >
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span
+                        className={
+                          positive
+                            ? 'font-bold tabular-nums text-emerald-600'
+                            : 'font-bold tabular-nums text-red-600'
+                        }
+                      >
+                        {positive ? '+' : '−'}
+                        {fmt3(Math.abs(l.deltaGrams))} جم
+                      </span>
+                      <Badge variant="outline">{SILVER_SOURCE_LABELS[l.type]}</Badge>
+                      <Badge variant="secondary">{SILVER_LOG_REASON_LABELS[l.reason]}</Badge>
+                      {l.note && (
+                        <span className="max-w-[12rem] truncate text-xs text-muted-foreground">{l.note}</span>
+                      )}
+                      {l.user && (
+                        <Badge variant="outline" className="gap-1 border-primary/30 text-foreground">
+                          <UserRound className="h-3 w-3 text-primary" />
+                          {l.user.name}
+                        </Badge>
+                      )}
+                    </div>
+                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                      {new Date(l.createdAt).toLocaleString('ar-EG')}
                     </span>
-                    <Badge variant="outline">{SILVER_SOURCE_LABELS[l.type]}</Badge>
-                    <Badge variant="secondary">{SILVER_LOG_REASON_LABELS[l.reason]}</Badge>
-                    {l.note && (
-                      <span className="max-w-[12rem] truncate text-xs text-muted-foreground">{l.note}</span>
-                    )}
                   </div>
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {new Date(l.createdAt).toLocaleString('ar-EG')} · {l.user?.name ?? '—'}
-                  </span>
+                )
+              })}
+              {logPages > 1 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <p className="text-sm text-muted-foreground">صفحة {logPage} من {logPages}</p>
+                  <div className="flex gap-2">
+                    <Button type="button" variant="outline" size="sm" disabled={logPage <= 1} onClick={() => loadLog(logPage - 1)}>
+                      السابق
+                    </Button>
+                    <Button type="button" variant="outline" size="sm" disabled={logPage >= logPages} onClick={() => loadLog(logPage + 1)}>
+                      التالي
+                    </Button>
+                  </div>
                 </div>
-              )
-            })
+              )}
+            </>
           )}
         </CardContent>
       </Card>
 
       <p className="text-xs text-muted-foreground">
-        أنت تعمل كـ {user?.role === 'ADMIN' ? 'مدير (تصل لكل الفروع)' : `موظف بفرع ${branch.name}`} — التعديلات
-        والتحويلات تُبث لحظياً لكل المستخدمين المتصلين.
+        أنت تعمل كـ {isAdmin ? 'مدير (تصل لكل الفروع)' : `موظف بفرع ${branch.name}`} — التعديلات والتحويلات تُبث لحظياً
+        لكل المستخدمين المتصلين.
       </p>
     </div>
   )

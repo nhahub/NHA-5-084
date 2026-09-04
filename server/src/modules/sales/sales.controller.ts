@@ -1,633 +1,468 @@
 import type { Request, Response } from 'express';
-import { Prisma } from '@prisma/client';
+import { Prisma, SaleStatus, SilverType } from '@prisma/client';
 import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { emitToBranch } from '../../lib/socket.js';
-import { toSilverJson } from '../silver/silver.controller.js';
-import { computeAvgCostByType } from '../suppliers/suppliers.controller.js';
-import { ensureBullionCategory, refineBullion, roundWeight, syncBullionGrams } from '../../lib/bullion.js';
-import { createdAtRange } from '../../lib/dateRange.js';
-import type { CreateSaleInput, CompleteReservationInput, EditSaleInput, ReturnSaleInput } from './sales.schema.js';
+import { round2, round3, round4, refineWeight, refineBullion, moveSilver, getAvgCostByType } from '../../lib/silver.js';
 
-const SILVER_COLUMN: Record<string, 'menGrams' | 'womenGrams' | 'kasrGrams'> = {
-  men: 'menGrams',
-  women: 'womenGrams',
-  'not-specific': 'kasrGrams',
-};
+const SALE_INCLUDE = {
+  cashier: { select: { id: true, name: true } },
+  payments: true,
+  saleReturns: true,
+  saleItems: {
+    include: {
+      bullionLine: { include: { bullionType: true } },
+      category: { include: { type: { select: { slug: true } } } },
+    },
+  },
+} satisfies Prisma.SaleInclude;
 
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
+type PaymentMethod = 'CASH' | 'CARD' | 'WALLET' | 'TRANSFER';
 
-function round3(n: number): number {
-  return Math.round(n * 1000) / 1000;
-}
-
-export function serializeSale(s: {
+interface PaymentLike {
   id: number;
+  method: PaymentMethod;
+  amount: Prisma.Decimal;
+}
+
+interface ReturnLike {
+  id: number;
+  reason: string;
+  returnedAt: Date;
+  amount: Prisma.Decimal;
+}
+
+interface BullionLineLike {
+  bullionTypeId: number | null;
+  weightPerBullion: Prisma.Decimal;
+  count: number;
+  originalGrams: Prisma.Decimal;
+  refinedGrams: Prisma.Decimal;
+  bullionType?: { name: string } | null;
+}
+
+interface ItemLike {
+  id: number;
+  categoryId: number | null;
+  category?:
+    | { id: number; name: string; soldByWeight: boolean; type: { slug: string } | null }
+    | null;
+  itemName: string;
+  itemType: SilverType | null;
+  quantity: number;
+  carat: Prisma.Decimal | null;
+  originalGrams: Prisma.Decimal | null;
+  weightGrams: Prisma.Decimal | null;
+  unitPrice: Prisma.Decimal;
   total: Prisma.Decimal;
-  status: string;
-  paidAmount: Prisma.Decimal;
-  customerName: string | null;
-  customerPhone: string | null;
-  reservationNote: string | null;
-  returnReason: string | null;
-  returnedAt: Date | null;
-  returnedBy: number | null;
-  wasReserved: boolean;
+  costPerGram: Prisma.Decimal;
+  cost: Prisma.Decimal;
+  profit: Prisma.Decimal;
+  workshopShare: Prisma.Decimal | null;
+  returned: boolean;
+  bullionLine: BullionLineLike | null;
+}
+
+interface SaleLike {
+  id: number;
+  branchId: number;
+  cashierId: number;
+  saleDate: Date;
+  totalAmount: Prisma.Decimal;
+  status: 'RESERVED' | 'COMPLETED' | 'RETURNED';
+  note: string | null;
   depositAmount: Prisma.Decimal | null;
   completedAt: Date | null;
   completedBy: number | null;
-  editedAt: Date | null;
-  editedBy: number | null;
-  paymentMethods: unknown;
-  note: string | null;
-  createdAt: Date;
-  userId: number;
-  user?: { id: number; name: string } | null;
-  items: Array<{
-    id: number;
-    categoryId: number;
-    categoryType: string;
-    carat: string | null;
-    weightGrams: Prisma.Decimal;
-    pricePerGram: Prisma.Decimal;
-    price: Prisma.Decimal;
-    costPerGram: Prisma.Decimal;
-    cost: Prisma.Decimal;
-    profit: Prisma.Decimal;
-    workshopShare: Prisma.Decimal | null;
-    manufacturer: string | null;
-    weightPerBullion: Prisma.Decimal | null;
-    bullionCount: number | null;
-    originalGrams: Prisma.Decimal | null;
-    refinedGrams: Prisma.Decimal | null;
-    returned: boolean;
-    returnReason: string | null;
-    returnedAt: Date | null;
-    category: { id: number; name: string; categoryType: string; soldByWeight: boolean };
-    systemType: { id: number; name: string; slug: string } | null;
-  }>;
-}) {
-  const paid = s.paidAmount.toNumber();
-  const total = s.total.toNumber();
-  const remaining = s.status === 'RESERVED' ? Math.max(0, Math.round((total - paid) * 100) / 100) : 0;
+  editedAt?: Date | null;
+  editedBy?: number | null;
+  editReason?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  reservationNote?: string | null;
+  wasReserved?: boolean;
+  cashier?: { id: number; name: string } | null;
+  payments: PaymentLike[];
+  saleReturns: ReturnLike[];
+  saleItems: ItemLike[];
+}
+
+export function serializeSale(s: SaleLike) {
+  const paid = s.payments.reduce((a, p) => a + p.amount.toNumber(), 0);
+  const lastReturn = s.saleReturns.length ? s.saleReturns[s.saleReturns.length - 1] : null;
+  const returnReasons = [...new Set(s.saleReturns.map((r) => r.reason).filter((x): x is string => Boolean(x)))];
   return {
     id: s.id,
-    userId: s.userId,
-    user: s.user ?? null,
-    total,
+    userId: s.cashierId,
+    user: s.cashier ?? null,
+    branchId: s.branchId,
+    cashierId: s.cashierId,
+    saleDate: s.saleDate,
+    createdAt: s.saleDate,
+    total: s.totalAmount.toNumber(),
+    totalAmount: s.totalAmount.toNumber(),
     status: s.status,
-    paidAmount: paid,
-    remainingAmount: remaining,
+    note: s.note ?? null,
+    customerName: s.customerName ?? null,
+    customerPhone: s.customerPhone ?? null,
+    reservationNote: s.reservationNote ?? null,
+    wasReserved: s.wasReserved ?? s.status === 'RESERVED',
+    paidAmount: round2(paid),
     depositAmount: s.depositAmount?.toNumber() ?? null,
-    wasReserved: s.wasReserved,
+    remainingAmount: s.status === 'RESERVED' ? round2(s.totalAmount.toNumber() - paid) : 0,
     completedAt: s.completedAt,
     completedBy: s.completedBy,
-    editedAt: s.editedAt,
-    editedBy: s.editedBy,
-    customerName: s.customerName,
-    customerPhone: s.customerPhone,
-    reservationNote: s.reservationNote,
-    returnReason: s.returnReason,
-    returnedAt: s.returnedAt,
-    returnedBy: s.returnedBy,
-    paymentMethods: (s.paymentMethods as string[]) ?? ['CASH'],
-    note: s.note,
-    createdAt: s.createdAt,
-    items: s.items.map((i) => ({
-      id: i.id,
-      categoryId: i.categoryId,
-      category: { id: i.category.id, name: i.category.name, categoryType: i.category.categoryType, soldByWeight: i.category.soldByWeight },
-      carat: i.carat,
-      weightGrams: i.weightGrams.toNumber(),
-      pricePerGram: i.pricePerGram.toNumber(),
-      price: i.price.toNumber(),
-      costPerGram: i.costPerGram.toNumber(),
-      cost: i.cost.toNumber(),
-      profit: i.profit.toNumber(),
-      workshopShare: i.workshopShare?.toNumber() ?? null,
-      manufacturer: i.manufacturer,
-      weightPerBullion: i.weightPerBullion?.toNumber() ?? null,
-      bullionCount: i.bullionCount,
-      originalGrams: i.originalGrams?.toNumber() ?? null,
-      refinedGrams: i.refinedGrams?.toNumber() ?? null,
-      returned: i.returned,
-      returnReason: i.returnReason,
-      returnedAt: i.returnedAt,
-      systemType: i.systemType,
+    editedAt: s.editedAt ?? null,
+    editedBy: s.editedBy ?? null,
+    editReason: s.editReason ?? null,
+    returnReason: returnReasons.length ? returnReasons.join('، ') : null,
+    returnedAt: lastReturn?.returnedAt ?? null,
+    returnedBy: null,
+    paymentMethods: s.payments.map((p) => p.method),
+    payments: s.payments.map((p) => ({
+      id: p.id,
+      paymentMethod: p.method,
+      amount: p.amount.toNumber(),
     })),
+    returns: s.saleReturns.map((r) => ({
+      id: r.id,
+      reason: r.reason,
+      returnedAt: r.returnedAt,
+      amount: r.amount?.toNumber() ?? 0,
+    })),
+    items: s.saleItems.map((i) => {
+      const isBullion = i.itemType === SilverType.BULLION;
+      const category = isBullion
+        ? {
+            id: null,
+            name: i.bullionLine?.bullionType?.name ?? i.itemName,
+            categoryType: 'BULLION',
+            soldByWeight: true,
+          }
+        : i.category
+          ? {
+              id: i.category.id,
+              name: i.category.name,
+              categoryType: i.category.type?.slug === 'workshop' ? 'WORKSHOP' : 'ITEM',
+              soldByWeight: i.category.soldByWeight,
+            }
+          : {
+              id: null,
+              name: i.itemName,
+              categoryType: i.itemType ? 'ITEM' : 'WORKSHOP',
+              soldByWeight: true,
+            };
+      return {
+        id: i.id,
+        categoryId: i.categoryId,
+        category,
+        itemName: i.itemName,
+        itemType: i.itemType,
+        quantity: i.quantity,
+        carat: i.carat?.toNumber() ?? null,
+        originalGrams: i.originalGrams?.toNumber() ?? null,
+        weightGrams: i.weightGrams?.toNumber() ?? null,
+        unitPrice: i.unitPrice.toNumber(),
+        price: i.total.toNumber(),
+        pricePerGram: i.unitPrice.toNumber(),
+        total: i.total.toNumber(),
+        costPerGram: i.costPerGram.toNumber(),
+        cost: i.cost.toNumber(),
+        profit: i.profit.toNumber(),
+        workshopShare: i.workshopShare?.toNumber() ?? null,
+        returned: i.returned,
+        bullionTypeId: i.bullionLine?.bullionTypeId ?? null,
+        bullionTypeName: i.bullionLine?.bullionType?.name ?? null,
+        weightPerBullion: i.bullionLine?.weightPerBullion.toNumber() ?? null,
+        bullionCount: i.bullionLine?.count ?? null,
+        returnReason: null,
+        returnedAt: null,
+        systemType: null,
+        bullion: i.bullionLine
+          ? {
+              bullionTypeId: i.bullionLine.bullionTypeId,
+              bullionTypeName: i.bullionLine.bullionType?.name ?? null,
+              weightPerBullion: i.bullionLine.weightPerBullion.toNumber(),
+              count: i.bullionLine.count,
+              originalGrams: i.bullionLine.originalGrams.toNumber(),
+              refinedGrams: i.bullionLine.refinedGrams.toNumber(),
+            }
+          : null,
+      };
+    }),
+  };
+}
+
+// ═══════════════════════════ إنشاء بيعة ═══════════════════════════
+
+interface NormItem {
+  categoryId: number | null;
+  itemName: string;
+  itemType: SilverType | null;
+  quantity: number;
+  carat: number | null;
+  originalGrams: number | null;
+  refinedGrams: number | null;
+  unitPrice: number;
+  lineTotal: number;
+  workshopShare: number | null;
+  isBullion: boolean;
+  bullion?: {
+    bullionTypeId: number;
+    weightPerBullion: number;
+    originalGrams: number;
+    refinedGrams: number;
   };
 }
 
 export async function createSale(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
-  const { items, note, paymentMethods, status, paidAmount, customerName, customerPhone, reservationNote } =
-    req.body as CreateSaleInput;
+  const body = req.body as {
+    status?: 'COMPLETED' | 'RESERVED';
+    items: Array<{
+      categoryId?: number | null;
+      itemName: string;
+      itemType?: SilverType | null;
+      quantity: number;
+      carat?: number | null;
+      weightGrams?: number | null;
+      unitPrice: number;
+      workshopShare?: number | null;
+      bullion?: { bullionTypeId: number; weightPerBullion: number };
+    }>;
+    payments: Array<{ paymentMethod: PaymentMethod; amount: number }>;
+    note?: string;
+    customerName?: string;
+    customerPhone?: string;
+    reservationNote?: string;
+  };
 
-  const branch = await prisma.branch.findUnique({
-    where: { id: branchId },
-    include: { silver: true },
-  });
+  const status = body.status ?? 'COMPLETED';
+
+  const branch = await prisma.branch.findUnique({ where: { id: branchId } });
   if (!branch) throw new AppError(404, 'الفرع غير موجود');
-  if (!branch.silver) throw new AppError(400, 'لا توجد أرصدة فضة لهذا الفرع');
+  if (!body.items?.length) throw new AppError(400, 'يجب إضافة صنف واحد على الأقل');
+  if (!body.payments?.length) throw new AppError(400, 'يجب تحديد طريقة دفع واحدة على الأقل');
 
-  const categoryIds = [...new Set(items.flatMap((i) => (i.kind === 'BULLION' ? [] : [i.categoryId])))];
-  const categories = await prisma.category.findMany({
-    where: { id: { in: categoryIds } },
-    include: { type: true },
-  });
-  const catMap = new Map(categories.map((c) => [c.id, c]));
-
-  // متوسط سعر الشراء لكل نوع (رجالي/حريمي من فواتير الموردين، كسر من مشتريات الكسر)
-  const [avgMen, avgWomen, avgKasr] = await Promise.all([
-    computeAvgCostByType(branchId, 'MEN'),
-    computeAvgCostByType(branchId, 'WOMEN'),
-    computeAvgCostByType(branchId, 'KASR'),
-  ]);
-  const avgCost: Record<string, number> = { MEN: avgMen, WOMEN: avgWomen, KASR: avgKasr };
-
-  const deduct = { menGrams: 0, womenGrams: 0, kasrGrams: 0, bullionGrams: 0 };
+  // ── تطبيع الأسطر وحساب الإجمالي ──
   let total = 0;
-  const normalized: Array<{
-    categoryId: number;
-    categoryType: 'ITEM' | 'WORKSHOP' | 'BULLION';
-    systemTypeId: number | null;
-    carat: string | null;
-    weightGrams: number;
-    pricePerGram: number;
-    price: number;
-    costPerGram: number;
-    cost: number;
-    profit: number;
-    workshopShare?: number;
-    manufacturer?: string | null;
-    weightPerBullion?: number | null;
-    bullionCount?: number | null;
-    originalGrams?: number | null;
-    refinedGrams?: number | null;
-  }> = [];
-  const bullionToDeduct: Array<{ rowId: number; count: number; weight: number }> = [];
-  let bullionCategory: Awaited<ReturnType<typeof ensureBullionCategory>> | null = null;
 
-  for (const item of items) {
-    // عنصر سبيكة — يُباع من مخزون السبائك بالفرع (الوزن الأصلي قبل التحييف يُحفظ للإيصال،
-    // ويُخصم الوزن المحيّف من رصيد الفضة).
-    if (item.kind === 'BULLION') {
-      if (!bullionCategory) bullionCategory = await ensureBullionCategory();
-      const weight = roundWeight(item.weightPerBullion);
-      const row = await prisma.branchBullion.findFirst({
-        where: { branchId, manufacturer: item.manufacturer, weightPerBullion: weight },
-      });
-      if (!row || row.count < item.count) {
-        throw new AppError(
-          400,
-          `العدد غير كافٍ من سبائك ${item.manufacturer} (${weight} جم) — المتوفر ${row?.count ?? 0}`,
-        );
-      }
-      const original = roundWeight(item.count * weight);
-      const refined = refineBullion(original);
-      const price = round2(original * item.pricePerGram);
-      const costPerGram = round2(avgCost['KASR']);
-      const cost = round2(refined * costPerGram);
-      const profit = round2(price - cost);
-      deduct.bullionGrams += refined;
-      bullionToDeduct.push({ rowId: row.id, count: item.count, weight });
-      normalized.push({
-        categoryId: bullionCategory.id,
-        categoryType: 'BULLION',
-        systemTypeId: null,
-        carat: '999',
-        weightGrams: refined,
-        pricePerGram: item.pricePerGram,
-        price,
-        costPerGram,
-        cost,
-        profit,
-        manufacturer: item.manufacturer,
-        weightPerBullion: weight,
-        bullionCount: item.count,
-        originalGrams: original,
-        refinedGrams: refined,
-      });
-      total += price;
-      continue;
-    }
-
-    const cat = catMap.get(item.categoryId);
-    if (!cat) throw new AppError(400, `الصنف #${item.categoryId} غير موجود`);
-
-    let weight = item.weightGrams ?? 0;
-    let ppg = item.pricePerGram ?? 0;
-    let price = item.price;
-
-    if (cat.categoryType === 'ITEM') {
-      if (!cat.type?.slug) throw new AppError(400, `الصنف ${cat.name} بدون نوع فئة`);
-      if (cat.soldByWeight) {
-        if (weight <= 0) throw new AppError(400, `الوزن مطلوب للصنف «${cat.name}»`);
-        if (ppg <= 0) throw new AppError(400, `سعر الجرام مطلوب للصنف «${cat.name}»`);
-        if (price <= 0) price = round2(weight * ppg);
-      } else {
-        weight = 0;
-        ppg = 0;
-      }
-      const col = SILVER_COLUMN[cat.type.slug];
-      if (!col) throw new AppError(400, `نوع الفئة غير مدعوم للنظام: ${cat.type.slug}`);
-      const typeKey = cat.type.slug === 'women' ? 'WOMEN' : cat.type.slug === 'not-specific' ? 'KASR' : 'MEN';
-      const carat = item.carat ?? null;
-      // لغير عيار 925 يُخصم الوزن المحيّف (weight × carat / 925) من الرصيد،
-      // بينما يحتفظ الإيصال بالوزن الأصلي بالعيار المذكور
-      const originalGrams = cat.soldByWeight ? weight : 0;
-      const refinedGrams = cat.soldByWeight && carat && carat !== '925' ? Math.min(weight, round3((weight * Number(carat)) / 925)) : weight;
-      const costPerGram = round2(avgCost[typeKey]);
-      const cost = round2(refinedGrams * costPerGram);
-      const profit = round2(price - cost);
-      deduct[col] += refinedGrams;
-      normalized.push({
-        categoryId: cat.id,
-        categoryType: 'ITEM',
-        systemTypeId: cat.typeId,
-        carat,
-        weightGrams: refinedGrams,
-        pricePerGram: ppg,
-        price: round2(price),
-        costPerGram,
-        cost,
-        profit,
-        workshopShare: 0,
-        originalGrams,
-        refinedGrams,
-      });
-    } else {
-      if (price <= 0) throw new AppError(400, `سعر عمل الورشة مطلوب لـ «${cat.name}»`);
-      const workshopShare = item.workshopShare ?? 0;
-      if (workshopShare > price) throw new AppError(400, 'نصيب الورشة أكبر من سعر العمل');
-      normalized.push({
-        categoryId: cat.id,
-        categoryType: 'WORKSHOP',
-        systemTypeId: null,
-        carat: null,
-        weightGrams: 0,
-        pricePerGram: 0,
-        price: round2(price),
-        costPerGram: 0,
-        cost: 0,
-        workshopShare: round2(workshopShare),
-        // ربح الورشة يُسجل فوراً للبيع المكتمل، ويُؤجل للمحجوز حتى الإتمام
-        profit: status === 'RESERVED' ? 0 : round2(price - workshopShare),
-      });
-    }
-    total += price;
+  const bullionTypeIds = [...new Set(body.items.filter((it) => it.itemType === SilverType.BULLION && it.bullion?.bullionTypeId).map((it) => Number(it.bullion!.bullionTypeId)))];
+  const bullionTypeMap = new Map<number, string>();
+  if (bullionTypeIds.length) {
+    const types = await prisma.bullionType.findMany({ where: { id: { in: bullionTypeIds } } });
+    for (const t of types) bullionTypeMap.set(t.id, t.name);
   }
 
-  let paid: number;
-  if (status === 'RESERVED') {
-    paid = round2(paidAmount ?? 0);
-    if (paid >= total) {
-      throw new AppError(400, 'المبلغ المدفوع يجب أن يكون أقل من الإجمالي في البيعة المحجوزة');
+  const normalized: NormItem[] = body.items.map((it) => {
+    const quantity = Math.trunc(Number(it.quantity));
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      throw new AppError(400, `الكمية غير صالحة للصنف «${it.itemName}»`);
     }
-  } else {
-    paid = round2(total);
+    const unitPrice = round2(Number(it.unitPrice));
+    if (unitPrice <= 0) throw new AppError(400, `سعر الوحدة غير صالح للصنف «${it.itemName}»`);
+
+    // سبائك — تُسعَّر على الوزن الأصلي وتخصم محيَّفة من رصيد BULLION
+    if (it.itemType === SilverType.BULLION) {
+      if (!it.bullion) throw new AppError(400, `بيانات السبيكة مطلوبة لـ «${it.itemName}»`);
+      if (!Number.isInteger(Number(it.bullion.bullionTypeId)) || Number(it.bullion.bullionTypeId) <= 0) throw new AppError(400, 'نوع السبيكة غير صالح');
+      const w = round3(Number(it.bullion.weightPerBullion));
+      if (w <= 0) throw new AppError(400, 'وزن السبيكة غير صالح');
+      const original = round3(w * quantity);
+      const refined = refineBullion(original);
+      const lineTotal = round2(unitPrice * original);
+      total += lineTotal;
+
+      const btName = bullionTypeMap.get(Number(it.bullion.bullionTypeId)) ?? 'سبائك';
+      return {
+        categoryId: it.categoryId ?? null,
+        itemName: `سبائك ${btName} (${w}جم)`,
+        itemType: SilverType.BULLION,
+        quantity,
+        carat: 999,
+        originalGrams: original,
+        refinedGrams: refined,
+        unitPrice,
+        lineTotal,
+        workshopShare: null,
+        isBullion: true,
+        bullion: {
+          bullionTypeId: Number(it.bullion.bullionTypeId),
+          weightPerBullion: w,
+          originalGrams: original,
+          refinedGrams: refined,
+        },
+      };
+    }
+
+    const lineTotal = round2(unitPrice * quantity);
+
+    // صنف موزون بعيار → تحييف؛ بلا عيار → الوزن مُدخل محيَّفًا
+    if (it.itemType) {
+      const raw = round3(Number(it.weightGrams ?? 0));
+      if (raw <= 0) throw new AppError(400, `الوزن بالجرام مطلوب للصنف «${it.itemName}»`);
+      const refined = it.carat != null ? refineWeight(raw * quantity, Number(it.carat)) : round3(raw * quantity);
+      total += lineTotal;
+      return {
+        categoryId: it.categoryId ?? null,
+        itemName: it.itemName,
+        itemType: it.itemType,
+        quantity,
+        carat: it.carat != null ? Number(it.carat) : null,
+        originalGrams: it.carat != null ? round3(raw * quantity) : null,
+        refinedGrams: refined,
+        unitPrice,
+        lineTotal,
+        workshopShare: null,
+        isBullion: false,
+      };
+    }
+
+    // عمل ورشة — لا وزن ولا مخزون
+    total += lineTotal;
+    return {
+      categoryId: it.categoryId ?? null,
+      itemName: it.itemName,
+      itemType: null,
+      quantity,
+      carat: null,
+      originalGrams: null,
+      refinedGrams: null,
+      unitPrice,
+      lineTotal,
+      workshopShare: it.workshopShare != null ? round2(Number(it.workshopShare)) : null,
+      isBullion: false,
+    };
+  });
+
+  total = round2(total);
+
+  // ── قواعد الدفع حسب الحالة ──
+  const paidSum = round2(body.payments.reduce((a, p) => a + Number(p.amount), 0));
+  for (const p of body.payments) {
+    if (!(Number(p.amount) > 0)) throw new AppError(400, 'قيمة الدفعة غير صالحة');
+  }
+  if (status === 'RESERVED') {
+    if (paidSum <= 0 || paidSum >= total) {
+      throw new AppError(400, `في الحجز يجب أن يكون المدفوع عربونًا أكبر من صفر وأقل من الإجمالي (${total})`);
+    }
+  } else if (Math.abs(paidSum - total) > 0.009) {
+    throw new AppError(400, `مجموع الدفعات (${paidSum}) لا يساوي الإجمالي (${total})`);
   }
 
   const sale = await prisma.$transaction(async (tx) => {
-    if (deduct.menGrams > 0 || deduct.womenGrams > 0 || deduct.kasrGrams > 0) {
-      // guarded atomic decrements — the WHERE clause enforces the balance
-      // invariant so concurrent sales cannot oversell the same stock
-      for (const [col, label] of [
-        ['menGrams', 'الرجالي'],
-        ['womenGrams', 'الحريمي'],
-        ['kasrGrams', 'الكسر'],
-      ] as const) {
-        if (deduct[col] <= 0) continue;
-        const guarded = await tx.branchSilver.updateMany({
-          where: { branchId, [col]: { gte: deduct[col] } },
-          data: { [col]: { decrement: deduct[col] }, updatedBy: req.user!.id },
-        });
-        if (guarded.count !== 1) {
-          throw new AppError(400, `الرصيد غير كافٍ من الفضة ${label}`);
-        }
-      }
-    }
-    const s = await tx.sale.create({
+    const created = await tx.sale.create({
       data: {
         branchId,
-        userId: req.user!.id,
-        total: round2(total),
+        cashierId: req.user!.id,
+        totalAmount: new Prisma.Decimal(total),
         status,
-        paidAmount: new Prisma.Decimal(paid),
+        note: body.note ?? null,
+        customerName: body.customerName?.trim() || null,
+        customerPhone: body.customerPhone?.trim() || null,
+        reservationNote: status === 'RESERVED' ? body.reservationNote?.trim() || null : null,
         wasReserved: status === 'RESERVED',
-        depositAmount: status === 'RESERVED' ? new Prisma.Decimal(paid) : null,
-        customerName: customerName ?? null,
-        customerPhone: customerPhone ?? null,
-        reservationNote: reservationNote ?? null,
-        paymentMethods,
-        note: note ?? null,
-        items: {
-          create: normalized.map((n) => ({
-            categoryId: n.categoryId,
-            categoryType: n.categoryType,
-            systemTypeId: n.systemTypeId,
-            carat: n.carat,
-            weightGrams: new Prisma.Decimal(n.weightGrams),
-            pricePerGram: new Prisma.Decimal(n.pricePerGram),
-            price: new Prisma.Decimal(n.price),
-            costPerGram: new Prisma.Decimal(n.costPerGram),
-            cost: new Prisma.Decimal(n.cost),
-            profit: new Prisma.Decimal(n.profit),
-            workshopShare: n.workshopShare != null ? new Prisma.Decimal(n.workshopShare) : undefined,
-            manufacturer: n.manufacturer ?? null,
-            weightPerBullion: n.weightPerBullion != null ? new Prisma.Decimal(n.weightPerBullion) : null,
-            bullionCount: n.bullionCount ?? null,
-            originalGrams: n.originalGrams != null ? new Prisma.Decimal(n.originalGrams) : null,
-            refinedGrams: n.refinedGrams != null ? new Prisma.Decimal(n.refinedGrams) : null,
-          })),
-        },
-      },
-      include: {
-        user: { select: { id: true, name: true } },
-        items: { include: { category: true, systemType: true } },
+        ...(status === 'RESERVED' ? { depositAmount: new Prisma.Decimal(paidSum) } : {}),
       },
     });
-
-    // خصم السبائك المباعة من مخزون الفرع ثم إعادة حساب رصيد السبائك المحيّف
-    if (bullionToDeduct.length > 0) {
-      for (const b of bullionToDeduct) {
-        // guarded atomic decrement on count — the WHERE clause enforces the
-        // availability check so concurrent bullion sales cannot double-sell
-        const guarded = await tx.branchBullion.updateMany({
-          where: { id: b.rowId, count: { gte: b.count } },
-          data: { count: { decrement: b.count } },
-        });
-        if (guarded.count !== 1) {
-          throw new AppError(400, 'رصيد السبائك غير كافٍ عند التنفيذ');
-        }
-        const row = await tx.branchBullion.findUnique({ where: { id: b.rowId } });
-        if (!row) throw new AppError(400, 'رصيد السبائك غير كافٍ عند التنفيذ');
-        if (row.count === 0) {
-          await tx.branchBullion.delete({ where: { id: row.id } });
-        } else {
-          await tx.branchBullion.update({
-            where: { id: row.id },
-            data: { refinedGrams: new Prisma.Decimal(refineBullion(row.count * b.weight)) },
-          });
-        }
-      }
-      await syncBullionGrams(tx, branchId, req.user!.id);
-    }
-    return s;
-  });
-
-  const newSilver = await prisma.branchSilver.findUnique({ where: { branchId } });
-  if (newSilver) emitToBranch(branchId, 'silver:updated', { silver: toSilverJson(newSilver) });
-  if (bullionToDeduct.length > 0) emitToBranch(branchId, 'bullion:updated', { branchId });
-  emitToBranch(branchId, 'sale:created', { sale: serializeSale(sale) });
-
-  res.status(201).json({
-    sale: serializeSale(sale),
-    silver: newSilver ? toSilverJson(newSilver) : null,
-  });
-}
-
-// تعديل بيعة — تصحيح خطأ الإدخال: الأصناف والأسعار والعميل والملاحظات.
-// تُعلَّم البيعة بأنها "معدلة" ويُضبط رصيد الفضة بفروق الأوزان.
-export async function editSale(req: Request, res: Response): Promise<void> {
-  const branchId = Number(req.params.id);
-  const saleId = Number(req.params.saleId);
-  const { items, note, paymentMethods, paidAmount, customerName, customerPhone, reservationNote } =
-    req.body as EditSaleInput;
-
-  const sale = await prisma.sale.findUnique({
-    where: { id: saleId },
-    include: { items: { include: { category: true, systemType: true } } },
-  });
-  if (!sale || sale.branchId !== branchId) throw new AppError(404, 'البيعة غير موجودة');
-  if (sale.status === 'RETURNED') throw new AppError(400, 'لا يمكن تعديل بيعة مرتجعة');
-  if (sale.items.some((i) => i.returned)) throw new AppError(400, 'لا يمكن تعديل بيعة بها منتجات مرتجعة');
-  if (sale.items.some((i) => i.categoryType === 'BULLION') || items.some((i) => i.kind === 'BULLION')) {
-    throw new AppError(400, 'لا يمكن تعديل بيعة تحتوي سبائك — يمكن إرجاعها');
-  }
-
-  const branch = await prisma.branch.findUnique({
-    where: { id: branchId },
-  });
-  if (!branch) throw new AppError(404, 'الفرع غير موجود');
-
-  const categoryIds = [...new Set(items.flatMap((i) => (i.kind === 'BULLION' ? [] : [i.categoryId])))];
-  const categories = await prisma.category.findMany({
-    where: { id: { in: categoryIds } },
-    include: { type: true },
-  });
-  const catMap = new Map(categories.map((c) => [c.id, c]));
-
-  const [avgMen, avgWomen, avgKasr] = await Promise.all([
-    computeAvgCostByType(branchId, 'MEN'),
-    computeAvgCostByType(branchId, 'WOMEN'),
-    computeAvgCostByType(branchId, 'KASR'),
-  ]);
-  const avgCost: Record<string, number> = { MEN: avgMen, WOMEN: avgWomen, KASR: avgKasr };
-
-  const deduct = { menGrams: 0, womenGrams: 0, kasrGrams: 0 };
-  let total = 0;
-  const normalized: Array<{
-    id?: number;
-    categoryId: number;
-    categoryType: 'ITEM' | 'WORKSHOP';
-    systemTypeId: number | null;
-    carat: string | null;
-    weightGrams: number;
-    pricePerGram: number;
-    price: number;
-    costPerGram: number;
-    cost: number;
-    profit: number;
-    workshopShare?: number;
-    originalGrams?: number;
-    refinedGrams?: number;
-  }> = [];
-
-  for (const item of items) {
-    // سبائك مرفوضة في التعديل — خذلت أعلاه، لكن نضيق النوع هنا لسلامة المترجم
-    if (item.kind === 'BULLION') continue;
-    const cat = catMap.get(item.categoryId);
-    if (!cat) throw new AppError(400, `الصنف #${item.categoryId} غير موجود`);
-
-    let weight = item.weightGrams ?? 0;
-    let ppg = item.pricePerGram ?? 0;
-    let price = item.price;
-
-    if (cat.categoryType === 'ITEM') {
-      if (!cat.type?.slug) throw new AppError(400, `الصنف ${cat.name} بدون نوع فئة`);
-      if (cat.soldByWeight) {
-        if (weight <= 0) throw new AppError(400, `الوزن مطلوب للصنف «${cat.name}»`);
-        if (ppg <= 0) throw new AppError(400, `سعر الجرام مطلوب للصنف «${cat.name}»`);
-        if (price <= 0) price = round2(weight * ppg);
-      } else {
-        weight = 0;
-        ppg = 0;
-      }
-      const col = SILVER_COLUMN[cat.type.slug];
-      if (!col) throw new AppError(400, `نوع الفئة غير مدعوم للنظام: ${cat.type.slug}`);
-      const typeKey = cat.type.slug === 'women' ? 'WOMEN' : cat.type.slug === 'not-specific' ? 'KASR' : 'MEN';
-      const carat = item.carat ?? null;
-      const originalGrams = cat.soldByWeight ? weight : 0;
-      const refinedGrams = cat.soldByWeight && carat && carat !== '925' ? Math.min(weight, round3((weight * Number(carat)) / 925)) : weight;
-      const costPerGram = round2(avgCost[typeKey]);
-      const cost = round2(refinedGrams * costPerGram);
-      const profit = round2(price - cost);
-      deduct[col] += refinedGrams;
-      normalized.push({
-        id: item.id,
-        categoryId: cat.id,
-        categoryType: 'ITEM',
-        systemTypeId: cat.typeId,
-        carat,
-        weightGrams: refinedGrams,
-        pricePerGram: ppg,
-        price: round2(price),
-        costPerGram,
-        cost,
-        profit,
-        workshopShare: 0,
-        originalGrams,
-        refinedGrams,
-      });
-    } else {
-      if (price <= 0) throw new AppError(400, `سعر عمل الورشة مطلوب لـ «${cat.name}»`);
-      const workshopShare = item.workshopShare ?? 0;
-      if (workshopShare > price) throw new AppError(400, 'نصيب الورشة أكبر من سعر العمل');
-      normalized.push({
-        id: item.id,
-        categoryId: cat.id,
-        categoryType: 'WORKSHOP',
-        systemTypeId: null,
-        carat: null,
-        weightGrams: 0,
-        pricePerGram: 0,
-        price: round2(price),
-        costPerGram: 0,
-        cost: 0,
-        workshopShare: round2(workshopShare),
-        profit: sale.status === 'RESERVED' ? 0 : round2(price - workshopShare),
-      });
-    }
-    total += price;
-  }
-  total = round2(total);
-
-  const old = { menGrams: 0, womenGrams: 0, kasrGrams: 0 };
-  for (const it of sale.items) {
-    if (it.categoryType !== 'ITEM') continue;
-    const col = SILVER_COLUMN[it.systemType?.slug ?? ''];
-    if (col) old[col] += it.weightGrams.toNumber();
-  }
-
-  const delta = {
-    menGrams: round3(deduct.menGrams - old.menGrams),
-    womenGrams: round3(deduct.womenGrams - old.womenGrams),
-    kasrGrams: round3(deduct.kasrGrams - old.kasrGrams),
-  };
-
-  let paid: number;
-  if (sale.status === 'RESERVED') {
-    paid = round2(paidAmount ?? sale.paidAmount.toNumber());
-    if (paid >= total) {
-      throw new AppError(400, 'المبلغ المدفوع يجب أن يكون أقل من الإجمالي في البيعة المحجوزة');
-    }
-  } else {
-    paid = total;
-  }
-
-  const oldItemIds = new Set(sale.items.map((i) => i.id));
-  const incomingIds = new Set(normalized.filter((n) => n.id != null).map((n) => n.id!));
-  for (const id of incomingIds) {
-    if (!oldItemIds.has(id)) throw new AppError(400, 'عنصر غير تابع لهذه البيعة');
-  }
-
-  const updated = await prisma.$transaction(async (tx) => {
-    const toDelete = [...oldItemIds].filter((id) => !incomingIds.has(id));
-    if (toDelete.length) {
-      await tx.saleItem.deleteMany({ where: { id: { in: toDelete } } });
-    }
 
     for (const n of normalized) {
-      const data = {
-        categoryId: n.categoryId,
-        categoryType: n.categoryType,
-        systemTypeId: n.systemTypeId,
-        carat: n.carat,
-        weightGrams: new Prisma.Decimal(n.weightGrams),
-        pricePerGram: new Prisma.Decimal(n.pricePerGram),
-        price: new Prisma.Decimal(n.price),
-        costPerGram: new Prisma.Decimal(n.costPerGram),
-        cost: new Prisma.Decimal(n.cost),
-        profit: new Prisma.Decimal(n.profit),
-        workshopShare: n.workshopShare != null ? new Prisma.Decimal(n.workshopShare) : undefined,
-        originalGrams: n.originalGrams != null ? new Prisma.Decimal(n.originalGrams) : undefined,
-        refinedGrams: n.refinedGrams != null ? new Prisma.Decimal(n.refinedGrams) : undefined,
-      };
-      if (n.id != null) {
-        await tx.saleItem.update({ where: { id: n.id }, data });
+      // snapshot التكلفة اللحظية من متوسط النوع
+      const avg = n.itemType ? await getAvgCostByType(tx, branchId, n.itemType) : 0;
+      const costPerGram = round2(avg);
+      const refined = n.refinedGrams ?? 0;
+      let cost = 0;
+      let profit = 0;
+
+      if (n.isBullion || n.itemType) {
+        cost = round2(refined * avg);
+        profit = round2(n.lineTotal - cost);
       } else {
-        await tx.saleItem.create({ data: { ...data, saleId } });
+        // عمل ورشة: الربح مؤجل للمحجوز حتى الإتمام
+        profit =
+          status === 'RESERVED'
+            ? 0
+            : round2(Math.max(0, n.lineTotal - (n.workshopShare ?? 0)));
       }
-    }
 
-    const u = await tx.sale.update({
-      where: { id: saleId },
-      data: {
-        total: new Prisma.Decimal(total),
-        paidAmount: new Prisma.Decimal(paid),
-        ...(sale.status === 'RESERVED' ? { depositAmount: new Prisma.Decimal(paid) } : {}),
-        customerName: customerName ?? null,
-        customerPhone: customerPhone ?? null,
-        reservationNote: sale.status === 'RESERVED' ? (reservationNote ?? null) : sale.reservationNote,
-        paymentMethods,
-        note: note ?? null,
-        editedAt: new Date(),
-        editedBy: req.user!.id,
-      },
-      include: {
-        user: { select: { id: true, name: true } },
-        items: { include: { category: true, systemType: true } },
-      },
-    });
+      const item = await tx.saleItem.create({
+        data: {
+          saleId: created.id,
+          branchId,
+          categoryId: n.categoryId,
+          itemName: n.itemName,
+          itemType: n.itemType,
+          quantity: n.quantity,
+          carat: n.carat != null ? new Prisma.Decimal(n.carat) : null,
+          originalGrams: n.originalGrams != null ? new Prisma.Decimal(n.originalGrams) : null,
+          weightGrams: n.refinedGrams != null ? new Prisma.Decimal(n.refinedGrams) : null,
+          costPerGram: new Prisma.Decimal(costPerGram),
+          cost: new Prisma.Decimal(cost),
+          profit: new Prisma.Decimal(profit),
+          workshopShare: n.workshopShare != null ? new Prisma.Decimal(n.workshopShare) : null,
+          unitPrice: new Prisma.Decimal(n.unitPrice),
+          total: new Prisma.Decimal(n.lineTotal),
+        },
+      });
 
-    if (delta.menGrams !== 0 || delta.womenGrams !== 0 || delta.kasrGrams !== 0) {
-      // guarded atomic adjustments — positive delta deducts (with an atomic
-      // sufficiency guard), negative delta restores weight back
-      for (const [col, label] of [
-        ['menGrams', 'الرجالي'],
-        ['womenGrams', 'الحريمي'],
-        ['kasrGrams', 'الكسر'],
-      ] as const) {
-        const d = delta[col];
-        if (d === 0) continue;
-        if (d > 0) {
-          const guarded = await tx.branchSilver.updateMany({
-            where: { branchId, [col]: { gte: d } },
-            data: { [col]: { decrement: d }, updatedBy: req.user!.id },
-          });
-          if (guarded.count !== 1) {
-            throw new AppError(400, `الرصيد غير كافٍ من الفضة ${label}`);
-          }
-        } else {
-          await tx.branchSilver.update({
-            where: { branchId },
-            data: { [col]: { increment: -d }, updatedBy: req.user!.id },
-          });
+      if (n.isBullion && n.bullion && n.refinedGrams != null) {
+        await tx.bullionLine.create({
+          data: {
+            saleItemId: item.id,
+            bullionTypeId: n.bullion.bullionTypeId,
+            weightPerBullion: new Prisma.Decimal(n.bullion.weightPerBullion),
+            count: n.quantity,
+            originalGrams: new Prisma.Decimal(n.bullion.originalGrams),
+            refinedGrams: new Prisma.Decimal(n.bullion.refinedGrams),
+          },
+        });
+        const dec = await tx.branchBullion.updateMany({
+          where: {
+            branchId,
+            bullionTypeId: n.bullion.bullionTypeId,
+            weightPerBullion: new Prisma.Decimal(n.bullion.weightPerBullion),
+            count: { gte: n.quantity },
+          },
+          data: { count: { decrement: n.quantity } },
+        });
+        if (dec.count !== 1) {
+          throw new AppError(400, `عدد سبائك غير كافٍ بالمخزون`);
         }
       }
+
+      if (n.itemType && n.refinedGrams != null && n.refinedGrams > 0) {
+        await moveSilver(tx, {
+          branchId,
+          type: n.itemType,
+          deltaGrams: -n.refinedGrams,
+          reason: 'SALE',
+          docType: 'SALE',
+          docId: created.id,
+          userId: req.user!.id,
+          note: `بيع #${created.id} — ${n.itemName}`,
+        });
+      }
     }
-    return u;
+
+    // دفتر الدفعات الموحّد
+    await tx.payment.createMany({
+      data: body.payments.map((p) => ({
+        branchId,
+        docType: 'SALE' as const,
+        saleId: created.id,
+        method: p.paymentMethod,
+        amount: new Prisma.Decimal(round2(Number(p.amount))),
+      })),
+    });
+
+    return tx.sale.findUniqueOrThrow({ where: { id: created.id }, include: SALE_INCLUDE });
   });
 
-  const newSilver = await prisma.branchSilver.findUnique({ where: { branchId } });
-  if (newSilver) emitToBranch(branchId, 'silver:updated', { silver: toSilverJson(newSilver) });
-  emitToBranch(branchId, 'sale:updated', { sale: serializeSale(updated), silver: newSilver ? toSilverJson(newSilver) : null });
-
-  res.json({ sale: serializeSale(updated), silver: newSilver ? toSilverJson(newSilver) : null });
+  emitToBranch(branchId, 'sale:created', { sale: serializeSale(sale) });
+  res.status(201).json({ sale: serializeSale(sale) });
 }
+
+// ═══════════════════════════ القوائم والتفاصيل ═══════════════════════════
 
 export async function listSales(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
@@ -636,372 +471,500 @@ export async function listSales(req: Request, res: Response): Promise<void> {
   const skip = (page - 1) * limit;
   const from = req.query.from as string | undefined;
   const to = req.query.to as string | undefined;
-  const status = req.query.status as string | undefined;
-  const where = {
-    branchId,
-    ...createdAtRange(from, to),
-    ...(status ? { status } : {}),
-  };
+  const status = req.query.status as SaleStatus | undefined;
+  const reservedOnly = Boolean(req.query.reservedOnly);
+  const hasReturns = Boolean(req.query.hasReturns);
 
-  const [total, items, completions, completionTotal] = await Promise.all([
-    prisma.sale.count({ where }),
-    prisma.sale.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      skip,
-      take: limit,
-      include: {
-        user: { select: { id: true, name: true } },
-        items: { include: { category: true, systemType: true } },
-      },
-    }),
-    prisma.sale.findMany({
-      where: {
-        branchId,
-        wasReserved: true,
-        status: 'COMPLETE',
-        completedAt: createdAtRange(from, to).createdAt,
-      },
-      orderBy: { completedAt: 'desc' },
-      include: {
-        user: { select: { id: true, name: true } },
-        items: { include: { category: true, systemType: true } },
-      },
-    }),
-    prisma.sale.count({
-      where: {
-        branchId,
-        wasReserved: true,
-        status: 'COMPLETE',
-        completedAt: createdAtRange(from, to).createdAt,
-      },
-    }),
-  ]);
-
-  res.json({
-    items: items.map(serializeSale),
-    completions: completions.map(serializeSale),
-    pagination: { page, limit, total, pages: Math.ceil(total / limit), completionTotal },
-  });
-}
-
-// قائمة الحجوزات المعلقة — فواتير حالة RESERVED فقط مع بحث بالاسم أو الهاتف
-export async function listReservations(req: Request, res: Response): Promise<void> {
-  const branchId = Number(req.params.id);
-  const page = Number(req.query.page ?? 1);
-  const limit = Number(req.query.limit ?? 20);
-  const skip = (page - 1) * limit;
-  const search = (req.query.search as string | undefined)?.trim();
+  const saleDate: Prisma.DateTimeFilter = {};
+  if (from) saleDate.gte = new Date(from);
+  if (to) saleDate.lte = new Date(to);
 
   const where: Prisma.SaleWhereInput = {
     branchId,
-    status: 'RESERVED',
+    ...(Object.keys(saleDate).length ? { saleDate } : {}),
+    ...(reservedOnly
+      ? { status: SaleStatus.RESERVED }
+      : hasReturns
+        ? { OR: [{ status: SaleStatus.RETURNED }, { status: SaleStatus.COMPLETED, saleReturns: { some: {} } }] }
+        : status
+          ? { status }
+          : {}),
   };
-  if (search) {
-    where.OR = [
-      { customerName: { contains: search } },
-      { customerPhone: { contains: search } },
-    ];
-  }
 
-  const [total, items] = await Promise.all([
+  const [total, sales] = await Promise.all([
     prisma.sale.count({ where }),
     prisma.sale.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: { saleDate: 'desc' },
       skip,
       take: limit,
-      include: {
-        user: { select: { id: true, name: true } },
-        items: { include: { category: true, systemType: true } },
-      },
+      include: SALE_INCLUDE,
     }),
   ]);
 
   res.json({
-    items: items.map(serializeSale),
+    items: sales.map(serializeSale),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) },
   });
 }
 
-// قائمة المرتجعات — فواتير مرتجعة بالكامل أو بها منتجات مرتجعة
-export async function listReturns(req: Request, res: Response): Promise<void> {
+export async function getSale(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
-  const page = Number(req.query.page ?? 1);
-  const limit = Number(req.query.limit ?? 20);
-  const skip = (page - 1) * limit;
-  const from = req.query.from as string | undefined;
-  const to = req.query.to as string | undefined;
+  const saleId = Number(req.params.saleId);
 
-  const where: Prisma.SaleWhereInput = {
-    branchId,
-    ...createdAtRange(from, to),
-    OR: [{ status: 'RETURNED' }, { items: { some: { returned: true } } }],
-  };
+  const sale = await prisma.sale.findUnique({ where: { id: saleId }, include: SALE_INCLUDE });
+  if (!sale || sale.branchId !== branchId) throw new AppError(404, 'البيعة غير موجودة');
 
-  const [total, items] = await Promise.all([
-    prisma.sale.count({ where }),
-    prisma.sale.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      skip,
-      take: limit,
-      include: {
-        user: { select: { id: true, name: true } },
-        items: { include: { category: true, systemType: true } },
-      },
-    }),
-  ]);
-
-  res.json({
-    items: items.map(serializeSale),
-    pagination: { page, limit, total, pages: Math.ceil(total / limit) },
-  });
+  res.json({ sale: serializeSale(sale) });
 }
 
-// إتمام حجز — يسدّد العميل المتبقي ويُسجَّل كدفعة "باقي حساب" على يوم الإتمام
+// ═══════════════════════════ تعديل بيعة ═══════════════════════════
+
+interface EditInputItem {
+  id?: number;
+  categoryId?: number | null;
+  itemType?: SilverType | null;
+  carat?: number | null;
+  originalGrams?: number | null;
+  weightGrams?: number;
+  pricePerGram?: number;
+  price?: number;
+  workshopShare?: number | null;
+}
+
+export async function updateSale(req: Request, res: Response): Promise<void> {
+  const branchId = Number(req.params.id);
+  const saleId = Number(req.params.saleId);
+  const body = req.body as {
+    note?: string | null;
+    paidAmount?: number | null;
+    customerName?: string | null;
+    customerPhone?: string | null;
+    reservationNote?: string | null;
+    editReason?: string | null;
+    paymentMethods?: PaymentMethod[];
+    items?: EditInputItem[];
+  };
+
+  const result = await prisma.$transaction(async (tx) => {
+    const sale = await tx.sale.findUnique({
+      where: { id: saleId },
+      include: { payments: true, saleItems: { include: { bullionLine: true } } },
+    });
+    if (!sale || sale.branchId !== branchId) throw new AppError(404, 'البيعة غير موجودة');
+    if (sale.status === 'RETURNED') throw new AppError(400, 'لا يمكن تعديل بيعة مرتجعة');
+    const isReserved = sale.status === 'RESERVED';
+
+    const existing = new Map(sale.saleItems.map((it) => [it.id, it]));
+    const requested = body.items ?? [];
+
+    let total = 0;
+
+    // ── تحديث / إنشاء الأصناف وتعديل رصيد الفضة بالفرق ──
+    for (const r of requested) {
+      const isExistingRow = r.id != null && existing.has(r.id);
+      const oldRow = isExistingRow ? existing.get(r.id as number)! : null;
+      // النوع: يُأخذ من الواجهة إن وُجد، وإلا من السجل الموجود (لتحديثات الأصناف المترجَّحة)
+      const itemType = r.itemType != null
+        ? r.itemType
+        : isExistingRow
+          ? (oldRow!.itemType ?? null)
+          : null;
+      const carat = r.carat != null ? Number(r.carat) : null;
+      // الوزن الخام: الواجهة ترسل originalGrams (قبل التحييف) — إن لم يُرسل نستخدم weightGrams كخام
+      const raw = round3(Number(r.originalGrams ?? r.weightGrams ?? 0));
+      const refined = itemType && raw > 0
+        ? (carat != null ? refineWeight(raw, carat) : round3(raw))
+        : 0;
+      const unitPrice = round2(Number(r.pricePerGram ?? r.price ?? 0));
+      const lineTotal = itemType && raw > 0 ? round2(unitPrice * raw) : round2(Number(r.price ?? 0));
+      total = round2(total + lineTotal);
+
+      const avg = itemType ? await getAvgCostByType(tx, branchId, itemType) : 0;
+      const cost = itemType ? round2((refined || 0) * avg) : 0;
+      const profit = itemType ? round2(lineTotal - cost) : round2(Math.max(0, lineTotal - (r.workshopShare ?? 0)));
+
+      if (isExistingRow) {
+        const old = oldRow!;
+        const oldRefined = old.weightGrams?.toNumber() ?? 0;
+        const isWeighted = itemType != null;
+        const newRefined = isWeighted ? refined : 0;
+        await tx.saleItem.update({
+          where: { id: r.id as number },
+          data: {
+            categoryId: r.categoryId ?? old.categoryId,
+            itemName: old.itemName,
+            itemType,
+            carat: carat != null ? new Prisma.Decimal(carat) : null,
+            originalGrams: isWeighted && carat != null && raw > 0 ? new Prisma.Decimal(raw) : old.originalGrams,
+            weightGrams: newRefined > 0 ? new Prisma.Decimal(newRefined) : null,
+            unitPrice: new Prisma.Decimal(isWeighted ? round2(unitPrice) : round2(Number(r.price ?? 0))),
+            total: new Prisma.Decimal(lineTotal),
+            cost: new Prisma.Decimal(cost),
+            profit: new Prisma.Decimal(isReserved ? 0 : profit),
+            workshopShare: r.workshopShare != null ? new Prisma.Decimal(r.workshopShare) : null,
+          },
+        });
+        // تعديل رصيد الفضة بالفرق (تصحيح الإشارة): زيادة المحيَّف ⇐ خصم من المخزون، نقصانه ⇐ إضافة إليه
+        const delta = round4(oldRefined - newRefined);
+        if (itemType && delta !== 0) {
+          await moveSilver(tx, {
+            branchId,
+            type: itemType,
+            deltaGrams: delta,
+            reason: 'SALE',
+            docType: 'SALE',
+            docId: saleId,
+            userId: req.user!.id,
+            note: `تعديل بيع #${saleId} — ${old.itemName}`,
+          });
+        }
+        existing.delete(r.id as number);
+      } else if (r.categoryId) {
+        const cat = await tx.category.findUnique({ where: { id: r.categoryId }, include: { type: true } });
+        if (!cat) throw new AppError(400, 'الصنف غير موجود');
+        const effectiveType = itemType != null
+          ? itemType
+          : cat.type?.slug === 'workshop'
+            ? null
+            : cat.type?.slug === 'women'
+              ? SilverType.WOMEN
+              : SilverType.MEN;
+        const newItem = await tx.saleItem.create({
+          data: {
+            saleId,
+            branchId,
+            categoryId: r.categoryId,
+            itemName: cat.name,
+            itemType: effectiveType,
+            quantity: 1,
+            carat: carat != null ? new Prisma.Decimal(carat) : null,
+            originalGrams: effectiveType && carat != null && raw > 0 ? new Prisma.Decimal(raw) : null,
+            weightGrams: refined > 0 ? new Prisma.Decimal(refined) : null,
+            unitPrice: new Prisma.Decimal(unitPrice),
+            total: new Prisma.Decimal(lineTotal),
+            cost: new Prisma.Decimal(cost),
+            profit: new Prisma.Decimal(isReserved ? 0 : profit),
+            workshopShare: r.workshopShare != null ? new Prisma.Decimal(r.workshopShare) : null,
+          },
+        });
+        if (effectiveType && refined > 0) {
+          await moveSilver(tx, {
+            branchId,
+            type: effectiveType,
+            deltaGrams: -refined,
+            reason: 'SALE',
+            docType: 'SALE',
+            docId: saleId,
+            userId: req.user!.id,
+            note: `إضافة صنف ببيع #${saleId} — ${cat.name}`,
+          });
+        }
+        void newItem;
+      }
+    }
+
+    // ── الأصناف المحذوفة من النسخة المعدَّلة: استعادة رصيد الفضة وحذفها ──
+    for (const [, old] of existing) {
+      if (old.bullionLine) {
+        const bl = old.bullionLine;
+        const stock = await tx.branchBullion.findFirst({
+          where: { branchId, bullionTypeId: bl.bullionTypeId, weightPerBullion: bl.weightPerBullion },
+        });
+        if (stock) {
+          await tx.branchBullion.update({ where: { id: stock.id }, data: { count: { increment: bl.count } } });
+        }
+        await tx.bullionLine.deleteMany({ where: { saleItemId: old.id } });
+        if (bl.refinedGrams.toNumber() > 0) {
+          await moveSilver(tx, {
+            branchId,
+            type: SilverType.BULLION,
+            deltaGrams: bl.refinedGrams.toNumber(),
+            reason: 'SALE_RETURN',
+            docType: 'SALE',
+            docId: saleId,
+            userId: req.user!.id,
+            note: `حذف سبيكة من بيع #${saleId}`,
+          });
+        }
+      } else if (old.itemType && old.weightGrams) {
+        await moveSilver(tx, {
+          branchId,
+          type: old.itemType,
+          deltaGrams: old.weightGrams.toNumber(),
+          reason: 'SALE_RETURN',
+          docType: 'SALE',
+          docId: saleId,
+          userId: req.user!.id,
+          note: `حذف صنف من بيع #${saleId} — ${old.itemName}`,
+        });
+      }
+      await tx.saleItem.delete({ where: { id: old.id } });
+    }
+
+    // ── إجمالي + الدفعات ──
+    total = round2(total);
+    await tx.sale.update({
+      where: { id: saleId },
+      data: {
+        totalAmount: new Prisma.Decimal(total),
+        note: body.note ?? null,
+        customerName: body.customerName ?? null,
+        customerPhone: body.customerPhone ?? null,
+        reservationNote: isReserved ? body.reservationNote ?? null : null,
+        editReason: body.editReason ?? sale.editReason ?? null,
+        editedAt: new Date(),
+        editedBy: req.user!.id,
+        ...(isReserved && body.paidAmount != null
+          ? { depositAmount: new Prisma.Decimal(round2(body.paidAmount)) }
+          : {}),
+      },
+    });
+
+    if (isReserved) {
+      // حجز: دفعة واحدة هي قيمة العربون الحالي (إن وُجدت)
+      const paid = round2(body.paidAmount ?? 0);
+      const oldPaymentIds = sale.payments.map((p) => p.id);
+      if (oldPaymentIds.length) await tx.payment.deleteMany({ where: { id: { in: oldPaymentIds } } });
+      if (paid > 0) {
+        await tx.payment.create({
+          data: {
+            branchId,
+            docType: 'SALE' as const,
+            saleId,
+            method: body.paymentMethods?.[0] ?? 'CASH',
+            amount: new Prisma.Decimal(paid),
+          },
+        });
+      }
+    } else {
+      // تامة: دفعة واحدة بإجمالي البيعة
+      const oldPaymentIds = sale.payments.map((p) => p.id);
+      if (oldPaymentIds.length) await tx.payment.deleteMany({ where: { id: { in: oldPaymentIds } } });
+      await tx.payment.create({
+        data: {
+          branchId,
+          docType: 'SALE' as const,
+          saleId,
+          method: body.paymentMethods?.[0] ?? 'CASH',
+          amount: new Prisma.Decimal(total),
+        },
+      });
+    }
+
+    return tx.sale.findUniqueOrThrow({ where: { id: saleId }, include: SALE_INCLUDE });
+  });
+
+  const serialized = serializeSale(result);
+  emitToBranch(branchId, 'sale:updated', { sale: serialized });
+  res.json({ sale: serialized });
+}
+
+// ═══════════════════════════ إتمام الحجز ═══════════════════════════
+
 export async function completeReservation(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
   const saleId = Number(req.params.saleId);
-  const { note } = req.body as CompleteReservationInput;
+  const { paymentMethod = 'CASH', note } = req.body as {
+    paymentMethod?: PaymentMethod;
+    note?: string;
+  };
 
-  const sale = await prisma.sale.findUnique({
-    where: { id: saleId },
-    include: { items: { include: { category: true, systemType: true } } },
-  });
-  if (!sale || sale.branchId !== branchId) throw new AppError(404, 'البيعة غير موجودة');
-  if (sale.status !== 'RESERVED') throw new AppError(400, 'هذه البيعة ليست محجوزة');
-
-  const total = sale.total.toNumber();
-  const paid = sale.paidAmount.toNumber();
-  const balance = Math.max(0, Math.round((total - paid) * 100) / 100);
-  if (balance <= 0) throw new AppError(400, 'لا يوجد مبلغ متبقي على هذا الحجز');
-
-  const updated = await prisma.$transaction(async (tx) => {
-    // تسجيل ربح الورشة للمحجوز عند الإتمام (price − workshopShare)
-    for (const wi of sale.items) {
-      if (wi.categoryType !== 'WORKSHOP' || wi.returned || wi.workshopShare == null) continue;
-      const realized = Math.max(0, round2(wi.price.toNumber() - wi.workshopShare.toNumber()));
-      await tx.saleItem.update({
-        where: { id: wi.id },
-        data: { profit: new Prisma.Decimal(realized) },
-      });
-    }
-    return tx.sale.update({
+  const { result, remaining } = await prisma.$transaction(async (tx) => {
+    const sale = await tx.sale.findUnique({
       where: { id: saleId },
+      include: { payments: true, saleItems: true },
+    });
+    if (!sale || sale.branchId !== branchId) throw new AppError(404, 'البيعة غير موجودة');
+    if (sale.status !== 'RESERVED') throw new AppError(400, 'هذه البيعة ليست محجوزة');
+
+    const paid = sale.payments.reduce((a, p) => a + p.amount.toNumber(), 0);
+    const remaining = round2(sale.totalAmount.toNumber() - paid);
+    if (remaining <= 0) throw new AppError(400, 'لا يوجد مبلغ متبقي على هذا الحجز');
+
+    // تسديد الباقي كدفعة نهائية في الدفتر الموحّد
+    await tx.payment.create({
       data: {
-        status: 'COMPLETE',
-        paidAmount: new Prisma.Decimal(total),
-        completedAt: new Date(),
-        completedBy: req.user!.id,
-        note: note ?? sale.note,
-      },
-      include: {
-        user: { select: { id: true, name: true } },
-        items: { include: { category: true, systemType: true } },
+        branchId,
+        docType: 'SALE',
+        saleId,
+        method: paymentMethod,
+        amount: new Prisma.Decimal(remaining),
       },
     });
+
+    // تحقيق أرباح الورشة المؤجلة
+    for (const it of sale.saleItems) {
+      if (it.workshopShare == null || it.returned) continue;
+      const realized = Math.max(
+        0,
+        round2(it.unitPrice.toNumber() * it.quantity - it.workshopShare.toNumber()),
+      );
+      await tx.saleItem.update({ where: { id: it.id }, data: { profit: new Prisma.Decimal(realized) } });
+    }
+
+    return {
+      result: await tx.sale.update({
+        where: { id: saleId },
+        data: {
+          status: 'COMPLETED',
+          completedAt: new Date(),
+          completedBy: req.user!.id,
+          ...(note !== undefined ? { note } : {}),
+        },
+        include: SALE_INCLUDE,
+      }),
+      remaining,
+    };
   });
 
-  emitToBranch(branchId, 'sale:completed', { sale: serializeSale(updated), balance });
+  const serialized = serializeSale(result);
+  emitToBranch(branchId, 'sale:completed', { sale: serialized });
+  emitToBranch(branchId, 'sale:updated', { sale: serialized });
 
-  res.json({ sale: serializeSale(updated), balance });
+  res.json({ sale: serialized, balance: remaining });
 }
 
-// إرجاع فاتورة كاملة — استرجاع وزن الفضة من المخزون حسب النوع
+// ═══════════════════════════ المرتجعات ═══════════════════════════
+
+async function restoreItemStock(
+  tx: Prisma.TransactionClient,
+  branchId: number,
+  userId: number,
+  saleId: number,
+  item: ItemLike & { bullionLine: BullionLineLike | null },
+): Promise<void> {
+  // سبيكة → استعادة العدد بالمخزون + جرامات BULLION المحيَّفة
+  if (item.bullionLine) {
+    const bl = item.bullionLine;
+    const existing = await tx.branchBullion.findFirst({
+      where: {
+        branchId,
+        bullionTypeId: bl.bullionTypeId,
+        weightPerBullion: bl.weightPerBullion,
+      },
+    });
+    if (existing) {
+      await tx.branchBullion.update({
+        where: { id: existing.id },
+        data: { count: { increment: bl.count } },
+      });
+    } else {
+      await tx.branchBullion.create({
+        data: {
+          branchId,
+          bullionTypeId: bl.bullionTypeId,
+          weightPerBullion: bl.weightPerBullion,
+          count: bl.count,
+        },
+      });
+    }
+    const btName = bl.bullionType?.name ?? 'سبائك';
+    await moveSilver(tx, {
+      branchId,
+      type: SilverType.BULLION,
+      deltaGrams: bl.refinedGrams.toNumber(),
+      reason: 'SALE_RETURN',
+      docType: 'SALE',
+      docId: saleId,
+      userId,
+      note: `مرتجع بيع #${saleId} — سبائك ${btName}`,
+    });
+    return;
+  }
+
+  if (item.itemType && item.weightGrams) {
+    await moveSilver(tx, {
+      branchId,
+      type: item.itemType,
+      deltaGrams: item.weightGrams.toNumber(),
+      reason: 'SALE_RETURN',
+      docType: 'SALE',
+      docId: saleId,
+      userId,
+      note: `مرتجع بيع #${saleId} — ${item.itemName}`,
+    });
+  }
+}
+
+// إرجاع نهائي كامل
 export async function returnSale(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
   const saleId = Number(req.params.saleId);
-  const { reason } = req.body as ReturnSaleInput;
+  const { reason = '' } = req.body as { reason: string | null };
+  const returnReason = reason && reason.trim() ? reason.trim() : 'بدون سبب';
 
-  const sale = await prisma.sale.findUnique({
-    where: { id: saleId },
-    include: { items: { include: { category: true, systemType: true } } },
-  });
-  if (!sale || sale.branchId !== branchId) throw new AppError(404, 'البيعة غير موجودة');
-  if (sale.status === 'RETURNED') throw new AppError(400, 'هذه البيعة مرتجعة بالفعل');
-
-  const branchSilver = await prisma.branchSilver.findUnique({ where: { branchId } });
-  if (!branchSilver) throw new AppError(400, 'لا توجد أرصدة فضة لهذا الفرع');
-
-  const restore = { menGrams: 0, womenGrams: 0, kasrGrams: 0 };
-  for (const item of sale.items) {
-    if (item.categoryType !== 'ITEM' || item.returned) continue;
-    const col = SILVER_COLUMN[item.systemType?.slug ?? ''];
-    if (col) restore[col] += item.weightGrams.toNumber();
-  }
-
-  const updated = await prisma.$transaction(async (tx) => {
-    const u = await tx.sale.update({
+  await prisma.$transaction(async (tx) => {
+    const sale = await tx.sale.findUnique({
       where: { id: saleId },
-      data: {
-        status: 'RETURNED',
-        returnReason: reason ?? null,
-        returnedAt: new Date(),
-        returnedBy: req.user!.id,
-        items: {
-          updateMany: {
-            where: { returned: false },
-            data: { returned: true, returnReason: reason ?? null, returnedAt: new Date() },
-          },
-        },
-      },
-      include: {
-        user: { select: { id: true, name: true } },
-        items: { include: { category: true, systemType: true } },
-      },
+      include: { saleItems: { include: { bullionLine: { include: { bullionType: true } } } }, saleReturns: true },
     });
+    if (!sale || sale.branchId !== branchId) throw new AppError(404, 'البيعة غير موجودة');
+    if (sale.status === 'RETURNED') throw new AppError(400, 'هذه البيعة مرتجعة بالفعل');
+    if (sale.saleReturns.length > 0) throw new AppError(400, 'هذه البيعة مرتجعة بالفعل');
 
-    await tx.branchSilver.update({
-      where: { branchId },
-      data: {
-        menGrams: { increment: restore.menGrams },
-        womenGrams: { increment: restore.womenGrams },
-        kasrGrams: { increment: restore.kasrGrams },
-        updatedBy: req.user!.id,
-      },
-    });
-
-    // إرجاع السبائك — استعادة العدد والوزن الأصلي في مخزون الفرع وإعادة حساب الرصيد المحيّف
-    let bullionRestored = false;
-    for (const item of sale.items) {
-      if (item.categoryType !== 'BULLION' || item.returned || !item.manufacturer || !item.weightPerBullion || !item.bullionCount) {
-        continue;
+    for (const it of sale.saleItems) {
+      if (!it.returned) {
+        await restoreItemStock(tx, branchId, req.user!.id, saleId, it as never);
       }
-      const weight = roundWeight(item.weightPerBullion.toNumber());
-      const existing = await tx.branchBullion.findFirst({
-        where: { branchId, manufacturer: item.manufacturer, weightPerBullion: weight },
-      });
-      const newCount = (existing?.count ?? 0) + item.bullionCount;
-      if (existing) {
-        await tx.branchBullion.update({
-          where: { id: existing.id },
-          data: { count: newCount, refinedGrams: new Prisma.Decimal(refineBullion(newCount * weight)) },
-        });
-      } else {
-        await tx.branchBullion.create({
-          data: {
-            branchId,
-            manufacturer: item.manufacturer,
-            weightPerBullion: new Prisma.Decimal(weight),
-            count: newCount,
-            refinedGrams: new Prisma.Decimal(refineBullion(newCount * weight)),
-          },
-        });
-      }
-      bullionRestored = true;
     }
-    if (bullionRestored) await syncBullionGrams(tx, branchId, req.user!.id);
-    return u;
+
+    await tx.saleItem.updateMany({ where: { saleId }, data: { returned: true } });
+    await tx.saleReturn.create({ data: { saleId, reason: returnReason, amount: sale.totalAmount } });
+    await tx.sale.update({ where: { id: saleId }, data: { status: 'RETURNED' } });
   });
 
-  const newSilver = await prisma.branchSilver.findUnique({ where: { branchId } });
-  if (newSilver) emitToBranch(branchId, 'silver:updated', { silver: toSilverJson(newSilver) });
-  emitToBranch(branchId, 'bullion:updated', { branchId });
-  emitToBranch(branchId, 'sale:returned', { sale: serializeSale(updated), silver: newSilver ? toSilverJson(newSilver) : null });
+  const updated = await prisma.sale.findUnique({ where: { id: saleId }, include: SALE_INCLUDE });
+  const serialized = serializeSale(updated!);
+  emitToBranch(branchId, 'sale:returned', { sale: serialized });
 
-  res.json({ sale: serializeSale(updated), silver: newSilver ? toSilverJson(newSilver) : null });
+  res.json({ sale: serialized });
 }
 
-// إرجاع منتج معين من الفاتورة — استرجاع وزنه وتقليل الإجمالي والمبلغ المدفوع
+// إرجاع صنف واحد داخل الفاتورة
 export async function returnSaleItem(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
   const saleId = Number(req.params.saleId);
   const itemId = Number(req.params.itemId);
-  const { reason } = req.body as ReturnSaleInput;
+  const { reason = '' } = req.body as { reason: string | null };
+  const returnReason = reason && reason.trim() ? reason.trim() : 'بدون سبب';
 
-  const item = await prisma.saleItem.findUnique({
-    where: { id: itemId },
-    include: { sale: true, category: true, systemType: true },
-  });
-  if (!item || item.sale.branchId !== branchId) throw new AppError(404, 'المنتج غير موجود');
-  if (item.returned) throw new AppError(400, 'هذا المنتج مرتجع بالفعل');
-  if (item.sale.status === 'RETURNED') throw new AppError(400, 'هذه البيعة مرتجعة بالفعل');
+  const becameFullyReturned = await prisma.$transaction(async (tx) => {
+    const sale = await tx.sale.findUnique({ where: { id: saleId }, select: { branchId: true, status: true } });
+    if (!sale || sale.branchId !== branchId) throw new AppError(404, 'البيعة غير موجودة');
+    if (sale.status === 'RETURNED') throw new AppError(400, 'هذه البيعة مرتجعة بالفعل');
+    if (sale.status === 'RESERVED') {
+      throw new AppError(400, 'لا يمكن الإرجاع الجزئي لبيعة محجوزة — أكملها أو أرجعها كاملة');
+    }
 
-  const branchSilver = await prisma.branchSilver.findUnique({ where: { branchId } });
-  if (!branchSilver) throw new AppError(400, 'لا توجد أرصدة فضة لهذا الفرع');
-
-  const weight = item.categoryType === 'ITEM' ? item.weightGrams.toNumber() : 0;
-  const col = item.categoryType === 'ITEM' ? SILVER_COLUMN[item.systemType?.slug ?? ''] : null;
-
-  const updated = await prisma.$transaction(async (tx) => {
-    await tx.saleItem.update({
+    const item = await tx.saleItem.findUnique({
       where: { id: itemId },
-      data: { returned: true, returnReason: reason ?? null, returnedAt: new Date() },
+      include: { bullionLine: { include: { bullionType: true } } },
     });
+    if (!item || item.saleId !== saleId) throw new AppError(404, 'الصنف غير موجود في هذه البيعة');
+    if (item.returned) throw new AppError(400, 'هذا الصنف مرتجع بالفعل');
 
-    const sale = await tx.sale.findUnique({
+    await restoreItemStock(tx, branchId, req.user!.id, saleId, item as never);
+    await tx.saleItem.update({ where: { id: itemId }, data: { returned: true } });
+
+    const newTotal = round2(Math.max(0, (await tx.sale.findUniqueOrThrow({ where: { id: saleId }, select: { totalAmount: true } })).totalAmount.toNumber() - item.total.toNumber()));
+    await tx.sale.update({
       where: { id: saleId },
-      include: { items: true },
-    });
-    if (!sale) throw new AppError(404, 'البيعة غير موجودة');
-
-    const newTotal = Math.max(0, sale.total.toNumber() - item.price.toNumber());
-    const newPaid = Math.max(0, sale.paidAmount.toNumber() - item.price.toNumber());
-    const allReturned = sale.items.every((x) => x.returned);
-
-    const u = await tx.sale.update({
-      where: { id: saleId },
-      data: {
-        total: new Prisma.Decimal(round2(newTotal)),
-        paidAmount: new Prisma.Decimal(round2(newPaid)),
-        ...(allReturned
-          ? {
-              status: 'RETURNED',
-              returnReason: reason ?? null,
-              returnedAt: new Date(),
-              returnedBy: req.user!.id,
-            }
-          : {}),
-      },
-      include: {
-        user: { select: { id: true, name: true } },
-        items: { include: { category: true, systemType: true } },
-      },
+      data: { totalAmount: new Prisma.Decimal(newTotal) },
     });
 
-    if (col && weight > 0) {
-      await tx.branchSilver.update({
-        where: { branchId },
-        data: {
-          [col]: { increment: weight },
-          updatedBy: req.user!.id,
-        },
-      });
+    await tx.saleReturn.create({ data: { saleId, reason: returnReason, amount: item.total } });
+    const remainingCount = await tx.saleItem.count({ where: { saleId, returned: false } });
+    if (remainingCount === 0) {
+      await tx.sale.update({ where: { id: saleId }, data: { status: 'RETURNED' } });
+      return true;
     }
-
-    // إرجاع سبيكة مفردة — استعادة العدد والوزن الأصلي وإعادة حساب الرصيد المحيّف
-    if (item.categoryType === 'BULLION' && item.manufacturer && item.weightPerBullion && item.bullionCount) {
-      const w = roundWeight(item.weightPerBullion.toNumber());
-      const existing = await tx.branchBullion.findFirst({
-        where: { branchId, manufacturer: item.manufacturer, weightPerBullion: w },
-      });
-      const newCount = (existing?.count ?? 0) + item.bullionCount;
-      if (existing) {
-        await tx.branchBullion.update({
-          where: { id: existing.id },
-          data: { count: newCount, refinedGrams: new Prisma.Decimal(refineBullion(newCount * w)) },
-        });
-      } else {
-        await tx.branchBullion.create({
-          data: {
-            branchId,
-            manufacturer: item.manufacturer,
-            weightPerBullion: new Prisma.Decimal(w),
-            count: newCount,
-            refinedGrams: new Prisma.Decimal(refineBullion(newCount * w)),
-          },
-        });
-      }
-      await syncBullionGrams(tx, branchId, req.user!.id);
-    }
-    return u;
+    return false;
   });
 
-  const newSilver = await prisma.branchSilver.findUnique({ where: { branchId } });
-  if (newSilver) emitToBranch(branchId, 'silver:updated', { silver: toSilverJson(newSilver) });
-  emitToBranch(branchId, 'bullion:updated', { branchId });
-  emitToBranch(branchId, 'sale:returned', { sale: serializeSale(updated), silver: newSilver ? toSilverJson(newSilver) : null });
+  const updated = await prisma.sale.findUnique({ where: { id: saleId }, include: SALE_INCLUDE });
+  const serialized = serializeSale(updated!);
+  emitToBranch(branchId, 'sale:returned', { sale: serialized });
 
-  res.json({ sale: serializeSale(updated), silver: newSilver ? toSilverJson(newSilver) : null });
+  res.json({ sale: serialized, fullyReturned: becameFullyReturned });
 }

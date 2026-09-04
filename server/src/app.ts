@@ -13,10 +13,11 @@ import { errorHandler, notFound } from './middleware/error.js';
 // this (different path) so live updates are unaffected.
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 600,
+  // الإنتاج 600/IP؛ التطوير أعلى بكثير لأن الاختبارات الآلية تضرب المئات خلال دقائق
+  limit: env.NODE_ENV === 'production' ? 600 : 5000,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
-  message: { message: 'طلبات كثيرة — حاول لاحقاً' },
+  message: { message: 'عدد كبير من المحاولات — حاول لاحقًا' },
 });
 
 export function createApp() {

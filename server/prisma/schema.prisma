@@ -7,282 +7,402 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// ============================================================
+// ENUMERATIONS
+// ============================================================
+
 enum Role {
   ADMIN
-  EMPLOYEE
+  CASHIER
+  BRANCH_MANAGER
+  SUPPLIER
 }
 
-enum CategoryType {
-  ITEM
-  WORKSHOP
+enum PaymentMethod {
+  CASH
+  CARD
+  WALLET
+  TRANSFER
+}
+
+enum ExpenseType {
+  RENT
+  ELECTRICITY
+  WATER
+  CLEANING
+  POLISHING
+  DAILY
+  OTHER
+}
+
+enum SilverType {
+  MEN
+  WOMEN
+  SCRAP
   BULLION
 }
 
-enum SupplierPaymentMethod {
+// أنواع السبائك (admin-defined, no category linkage)
+model BullionType {
+  id        Int       @id @default(autoincrement())
+  name      String    @unique @db.VarChar(100)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  branchBullions BranchBullion[]
+  bullionLines   BullionLine[]
+
+  @@map("bullion_types")
+}
+
+// حالة البيعة — الحجز بعربون جزئي ثم الإتمام أو الإرجاع
+enum SaleStatus {
+  RESERVED
+  COMPLETED
+  RETURNED
+}
+
+// أسباب حركات الفضة — كل تغيير رصيد يُسجَّل بهذه الأسباب حصريًا
+enum MovementReason {
+  SALE
+  SALE_RETURN
+  SCRAP_IN
+  DELIVERY_OUT
+  SUPPLIER_INVOICE_IN
+  SUPPLIER_PAYMENT_OUT
+  TRANSFER_IN
+  TRANSFER_OUT
+  CONVERSION_IN
+  CONVERSION_OUT
+  MANUAL
+}
+
+// المستند الذي تتبع له دفعة في الدفتر الموحّد
+enum DocType {
+  SALE
+  SCRAP_PURCHASE
+  SCRAP_DELIVERY
+}
+
+// دومين مستقل لدفعات الموردين (عملات/فضة)
+enum SupplierPayMethod {
   EGP
   USD
   SILVER
 }
 
-enum SilverSource {
-  MEN
-  WOMEN
-  KASR
-  BULLION
-}
+// ============================================================
+// CORE MASTER TABLES — Hard Delete فقط، بلا أي أعلام ناعمة
+// ============================================================
 
-enum SilverLogReason {
-  MANUAL
-  PURCHASE
-  TRANSFER_OUT
-  TRANSFER_IN
-  CONVERSION_OUT
-  CONVERSION_IN
-  SUPPLIER_INVOICE
-  SUPPLIER_PAYMENT
-  BULLION_ADD
-  BULLION_TRANSFER_OUT
-  BULLION_TRANSFER_IN
-}
-
-// --------------------------------------------
-// Users — login with phone + password
-// --------------------------------------------
-model User {
-  id           Int       @id @default(autoincrement())
-  phone        String    @unique @db.VarChar(20)
-  passwordHash String    @map("password_hash") @db.VarChar(255)
-  name         String    @db.VarChar(100)
-  role         Role      @default(EMPLOYEE)
-  isActive     Boolean   @default(true) @map("is_active")
-  tokenVersion Int       @default(0) @map("token_version")
-  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
-  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
-
-  branches        UserBranch[]
-  sales           Sale[]
-  scrapPurchases  ScrapPurchase[]
-  scrapDeliveries ScrapDelivery[]
-  expenses        Expense[]
-  supplierInvoices SupplierInvoice[]
-  supplierPayments SupplierPayment[]
-  silverLogs      SilverLog[]
-  silverPurchases SilverPurchase[]
-
-  @@map("users")
-}
-
-// --------------------------------------------
-// Branches
-// --------------------------------------------
 model Branch {
   id        Int      @id @default(autoincrement())
   name      String   @unique @db.VarChar(100)
+  address   String?  @db.VarChar(255)
+  phone     String?  @db.VarChar(30)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamp(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
 
-  users  UserBranch[]
-  silver BranchSilver?
-  bullions BranchBullion[]
-  sales  Sale[]
-  scrapPurchases ScrapPurchase[]
-  scrapDeliveries ScrapDelivery[]
-  expenses Expense[]
-  supplierInvoices SupplierInvoice[]
-  silverLogs SilverLog[]
-  silverPurchases SilverPurchase[]
+  sales             Sale[]            @relation("BranchSales")
+  expenses          Expense[]         @relation("BranchExpenses")
+  suppliers         Supplier[]        @relation("BranchSuppliers")
+  users             User[]            @relation("BranchUsers")
+  silverStocks      SilverStock[]     @relation("BranchSilverStocks")
+  silverMovements   SilverMovement[]
+  saleItems         SaleItem[]        @relation("BranchSaleItems")
+  payments          Payment[]         @relation("BranchPayments")
+  scrapPurchases    ScrapPurchase[]   @relation("BranchScrapPurchases")
+  scrapDeliveries   ScrapDelivery[]   @relation("BranchScrapDeliveries")
+  supplierInvoices  SupplierInvoice[] @relation("BranchSupplierInvoices")
+  bullions          BranchBullion[]   @relation("BranchBullions")
+  transfersOut      SilverTransfer[]  @relation("TransfersOut")
+  transfersIn       SilverTransfer[]  @relation("TransfersIn")
+  conversions       SilverConversion[]
 
   @@map("branches")
 }
 
-// --------------------------------------------
-// Employees assigned to branches (admin-managed)
-// --------------------------------------------
-model UserBranch {
-  userId   Int    @map("user_id")
-  branchId Int    @map("branch_id")
-  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-  branch   Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+model User {
+  id           Int       @id @default(autoincrement())
+  name         String    @db.VarChar(100)
+  phone        String    @unique @db.VarChar(20)
+  passwordHash String    @map("password_hash") @db.VarChar(255)
+  role         Role      @default(ADMIN)
+  branchId     Int?      @map("branch_id")
+  isActive     Boolean   @default(true) @map("is_active")
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
 
-  @@id([userId, branchId])
-  @@index([branchId])
-  @@map("user_branch")
+  branch Branch? @relation("BranchUsers", fields: [branchId], references: [id], onDelete: SetNull)
+  sales  Sale[]  @relation("SalesCashier")
+  movements SilverMovement[]
+  expenses Expense[] @relation("UserExpenses")
+  scrapPurchases ScrapPurchase[] @relation("UserScrapPurchases")
+  scrapDeliveries ScrapDelivery[] @relation("UserScrapDeliveries")
+
+  @@map("users")
 }
 
-// --------------------------------------------
-// Silver inventory per branch (grams)
-// men/women = bought from suppliers, kasr = bought from customers
-// --------------------------------------------
-model BranchSilver {
-  id           Int      @id @default(autoincrement())
-  branchId     Int      @unique @map("branch_id")
-  menGrams     Decimal  @default(0) @map("men_grams") @db.Decimal(14, 4)
-  womenGrams   Decimal  @default(0) @map("women_grams") @db.Decimal(14, 4)
-  kasrGrams    Decimal  @default(0) @map("kasr_grams") @db.Decimal(14, 4)
-  bullionGrams Decimal  @default(0) @map("bullion_grams") @db.Decimal(14, 4)
-  updatedBy    Int?     @map("updated_by")
-  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
-
-  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
-
-  @@map("branch_silver")
-}
-
-// --------------------------------------------
-// Bullion (سبائك) inventory per branch — keeps the ORIGINAL data
-// (manufacturer + single bullion weight BEFORE refining + count).
-// refinedGrams = count × weightPerBullion × 999/925 is what enters
-// the branch's total silver balance (BranchSilver.bullionGrams).
-// --------------------------------------------
-model BranchBullion {
-  id               Int      @id @default(autoincrement())
-  branchId         Int      @map("branch_id")
-  manufacturer     String   @db.VarChar(100)
-  weightPerBullion Decimal  @map("weight_per_bullion") @db.Decimal(14, 4)
-  count            Int      @default(0)
-  refinedGrams     Decimal  @default(0) @map("refined_grams") @db.Decimal(14, 4)
-  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
-
-  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
-
-  @@unique([branchId, manufacturer, weightPerBullion])
-  @@index([branchId])
-  @@map("branch_bullions")
-}
-
-// --------------------------------------------
-// System types — men, women, not specific
-// --------------------------------------------
-model SystemType {
+model Supplier {
   id        Int      @id @default(autoincrement())
-  name      String   @unique @db.VarChar(50)
-  slug      String   @unique @db.VarChar(50)
+  name      String   @db.VarChar(100)
+  phone     String?  @unique @db.VarChar(30)
+  address   String?  @db.VarChar(255)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  branchId Int              @map("branch_id")
+  branch   Branch           @relation("BranchSuppliers", fields: [branchId], references: [id], onDelete: Cascade)
+  invoices SupplierInvoice[]
+
+  @@map("suppliers")
+}
+
+// ============================================================
+// CATALOG
+// ============================================================
+
+// ============================================================
+// CATALOG — النوع (رجالي/حريمي/أعمال ورشة) + الأصناف تحته
+// عام لكل الفروع — لا يرتبط بفرع معين
+// ============================================================
+
+model ItemType {
+  id   Int    @id @default(autoincrement())
+  name String @unique @db.VarChar(50)  // "رجالي"
+  slug String @unique @db.VarChar(50)  // "men"
 
   categories Category[]
-  saleItems  SaleItem[]
-  supplierInvoiceItems SupplierInvoiceItem[]
 
-  @@map("system_types")
+  @@map("item_types")
 }
 
-// --------------------------------------------
-// Categories — ITEM (silver products tied to a type)
-// or WORKSHOP (workshop work with no type, e.g. ring sizing)
-// --------------------------------------------
 model Category {
-  id           Int          @id @default(autoincrement())
-  typeId       Int?         @map("type_id")
-  name         String       @db.VarChar(100)
-  slug         String       @db.VarChar(100)
-  categoryType CategoryType @default(ITEM) @map("category_type")
-  soldByWeight Boolean      @default(true) @map("sold_by_weight")
-  isActive     Boolean      @default(true) @map("is_active")
-  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamp(6)
+  id           Int      @id @default(autoincrement())
+  typeId       Int      @map("type_id")
+  name         String   @db.VarChar(100)
+  soldByWeight Boolean  @default(true) @map("sold_by_weight")
 
-  type     SystemType? @relation(fields: [typeId], references: [id])
+  type ItemType @relation(fields: [typeId], references: [id], onDelete: Restrict)
+
   saleItems SaleItem[]
 
-  @@unique([typeId, slug])
+  @@unique([typeId, name])
   @@index([typeId])
   @@map("categories")
 }
 
-// --------------------------------------------
-// Sales — one sale per customer (can hold multiple items)
-// --------------------------------------------
-model Sale {
-  id             Int      @id @default(autoincrement())
-  branchId       Int      @map("branch_id")
-  userId         Int      @map("user_id")
-  total          Decimal  @db.Decimal(14, 2)
-  status         String   @default("COMPLETE") @db.VarChar(20)
-  paidAmount     Decimal  @default(0) @map("paid_amount") @db.Decimal(14, 2)
-  customerName   String?  @map("customer_name") @db.VarChar(100)
-  customerPhone  String?  @map("customer_phone") @db.VarChar(30)
-  reservationNote String? @map("reservation_note") @db.VarChar(255)
-  returnReason   String?  @map("return_reason") @db.VarChar(255)
-  returnedAt     DateTime? @map("returned_at") @db.Timestamp(6)
-  returnedBy     Int?     @map("returned_by")
-  wasReserved    Boolean  @default(false) @map("was_reserved")
-  depositAmount  Decimal? @map("deposit_amount") @db.Decimal(14, 2)
-  completedAt    DateTime? @map("completed_at") @db.Timestamp(6)
-  completedBy    Int?     @map("completed_by")
-  editedAt       DateTime? @map("edited_at") @db.Timestamp(6)
-  editedBy       Int?     @map("edited_by")
-  paymentMethods Json?    @map("payment_methods")
-  note           String?  @db.VarChar(255)
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+// ============================================================
+// SILVER STOCK — مصدر الحقيقة الوحيد للأرصدة (جرام لكل نوع)
+// كل تغيّر يمر إجباريًا عبر moveSilver() ويكتب SilverMovement
+// ============================================================
+
+model SilverStock {
+  id            Int        @id @default(autoincrement())
+  branchId      Int        @map("branch_id")
+  type          SilverType
+  currentGrams  Decimal    @default(0) @db.Decimal(14, 4) @map("current_grams")
+  minStockGrams Decimal    @default(100) @db.Decimal(14, 4) @map("min_stock_grams")
+  createdAt     DateTime   @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt     DateTime   @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  branch Branch @relation("BranchSilverStocks", fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([branchId, type])
+  @@map("silver_stocks")
+}
+
+model SilverMovement {
+  id           Int            @id @default(autoincrement())
+  branchId     Int            @map("branch_id")
+  type         SilverType
+  deltaGrams   Decimal        @map("delta_grams") @db.Decimal(14, 4)
+  reason       MovementReason
+  docType      DocType?       @map("doc_type")
+  docId        Int?           @map("doc_id")
+  userId       Int?           @map("user_id")
+  note         String?        @db.VarChar(255)
+  pricePerGram Decimal?       @db.Decimal(14, 2) @map("price_per_gram") // للمشتريات اليدوية فقط
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamp(6)
 
   branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
-  user   User   @relation(fields: [userId], references: [id])
-  items  SaleItem[]
+  user    User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([branchId, type, createdAt])
+  @@index([reason, createdAt])
+  @@map("silver_movements")
+}
+
+// ============================================================
+// SALES — snapshot أسطر + دفتر دفعات موحّد + مرتجعات نهائية
+// ============================================================
+
+model Sale {
+  id          Int        @id @default(autoincrement())
+  branchId    Int        @map("branch_id")
+  cashierId   Int        @map("cashier_id")
+  saleDate    DateTime   @default(now()) @map("sale_date") @db.Timestamp(6)
+  totalAmount Decimal    @db.Decimal(14, 2) @map("total_amount")
+  status      SaleStatus @default(COMPLETED)
+  note        String?    @db.VarChar(255)
+
+  // حقول الحجوزات — عربون جزئي ثم إتمام
+  depositAmount Decimal?  @db.Decimal(14, 2) @map("deposit_amount")
+  completedAt   DateTime? @map("completed_at") @db.Timestamp(6)
+  completedBy   Int?      @map("completed_by")
+
+  // بيانات العميل (اختيارية)
+  customerName    String? @db.VarChar(100) @map("customer_name")
+  customerPhone   String? @db.VarChar(30) @map("customer_phone")
+  reservationNote String? @db.VarChar(255) @map("reservation_note")
+  wasReserved     Boolean @default(false) @map("was_reserved")
+
+  // بيانات التعديل — سبب التعديل + من/متى عُدّلت البيعة
+  editReason String?   @map("edit_reason") @db.VarChar(255)
+  editedAt   DateTime? @map("edited_at") @db.Timestamp(6)
+  editedBy   Int?      @map("edited_by")
+
+  branch      Branch       @relation("BranchSales", fields: [branchId], references: [id], onDelete: Cascade)
+  cashier     User         @relation("SalesCashier", fields: [cashierId], references: [id], onDelete: Cascade)
+  payments    Payment[]
+  saleReturns SaleReturn[] @relation("SaleReturns")
+  saleItems   SaleItem[]   @relation("SaleItems")
 
   @@index([branchId])
-  @@index([branchId, status, createdAt])
-  @@index([branchId, wasReserved, status, completedAt])
+  @@index([branchId, status, saleDate])
   @@map("sales")
 }
 
-// --------------------------------------------
-// Sale items — ITEM: deducts silver weight by type;
-// WORKSHOP: service/labor only (no weight);
-// BULLION: sells bullions from branch stock — keeps the original
-// weight (weightPerBullion × count) for the receipt and the refined
-// weight (deducted from the silver balance).
-// --------------------------------------------
-model SaleItem {
-  id               Int          @id @default(autoincrement())
-  saleId           Int          @map("sale_id")
-  categoryId       Int          @map("category_id")
-  categoryType     CategoryType @map("category_type")
-  systemTypeId     Int?         @map("system_type_id")
-  carat            String?      @db.VarChar(10)
-  weightGrams      Decimal      @default(0) @map("weight_grams") @db.Decimal(14, 4)
-pricePerGram  Decimal      @default(0) @map("price_per_gram") @db.Decimal(14, 2)
-  price            Decimal      @db.Decimal(14, 2)
-  costPerGram      Decimal      @default(0) @map("cost_per_gram") @db.Decimal(14, 2)
-  cost             Decimal      @default(0) @db.Decimal(14, 2)
-  profit           Decimal      @default(0) @db.Decimal(14, 2)
-  workshopShare    Decimal?     @map("workshop_share") @db.Decimal(14, 2)
-  manufacturer     String?      @db.VarChar(100)
-  weightPerBullion Decimal?     @map("weight_per_bullion") @db.Decimal(14, 4)
-  bullionCount     Int?         @map("bullion_count")
-  originalGrams    Decimal?     @map("original_grams") @db.Decimal(14, 4)
-  refinedGrams     Decimal?     @map("refined_grams") @db.Decimal(14, 4)
-  returned         Boolean      @default(false)
-  returnReason     String?      @map("return_reason") @db.VarChar(255)
-  returnedAt       DateTime?    @map("returned_at") @db.Timestamp(6)
+model SaleReturn {
+  id         Int      @id @default(autoincrement())
+  saleId     Int      @map("sale_id")
+  reason     String   @db.VarChar(255)
+  returnedAt DateTime @default(now()) @map("returned_at") @db.Timestamp(6)
+  amount     Decimal  @default(0) @db.Decimal(14, 2) // قيمة المبلغ المرتجع
 
-  sale       Sale        @relation(fields: [saleId], references: [id], onDelete: Cascade)
-  category   Category    @relation(fields: [categoryId], references: [id])
-  systemType SystemType? @relation(fields: [systemTypeId], references: [id])
+  sale Sale @relation("SaleReturns", fields: [saleId], references: [id], onDelete: Cascade)
 
   @@index([saleId])
-  @@index([saleId, categoryType])
-  @@index([categoryType, returned, saleId])
+  @@map("sale_returns")
+}
+
+model SaleItem {
+  id        Int      @id @default(autoincrement())
+  saleId    Int      @map("sale_id")
+  branchId  Int      @map("branch_id")
+  categoryId Int?    @map("category_id")
+  itemName  String   @db.VarChar(100) @map("item_name")
+  itemType  SilverType? @map("item_type") // نوع الفضة المخصوم من المخزون (null = خدمة ورشة)
+  quantity  Int
+
+  // العيار والتحييف — weightGrams يبقى الوزن المحيَّف (المخصوم فعليًا)
+  carat         Decimal? @db.Decimal(7, 2)                       // العيار كما أُدخل للإيصال
+  weightGrams   Decimal? @db.Decimal(14, 4)                     // الوزن المحيَّف الإجمالي للسطر
+  originalGrams Decimal? @db.Decimal(14, 4) @map("original_grams") // الوزن قبل التحييف
+
+  // محاسبة لحظية — snapshot من متوسط تكلفة النوع لحظة البيع
+  costPerGram   Decimal  @default(0) @db.Decimal(14, 2) @map("cost_per_gram")
+  cost          Decimal  @default(0) @db.Decimal(14, 2)
+  profit        Decimal  @default(0) @db.Decimal(14, 2)
+  workshopShare Decimal? @db.Decimal(14, 2) @map("workshop_share") // لأعمال الورشة
+
+  unitPrice Decimal      @db.Decimal(14, 2) @map("unit_price")
+  total     Decimal      @db.Decimal(14, 2)
+  returned  Boolean      @default(false)
+
+  sale   Sale   @relation("SaleItems", fields: [saleId], references: [id], onDelete: Cascade)
+  branch Branch @relation("BranchSaleItems", fields: [branchId], references: [id], onDelete: Cascade)
+  category Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  bullionLine BullionLine?
+
+  @@index([saleId])
+  @@index([saleId, returned])
   @@map("sale_items")
 }
 
-// --------------------------------------------
-// Scrap purchases — buy used silver from customers.
-// تحييف: when carat != 925, refinedWeight = weight / 925 * carat,
-// and the branch's kasr balance increases by the refined weight.
-// --------------------------------------------
-model ScrapPurchase {
-  id             Int      @id @default(autoincrement())
-  branchId       Int      @map("branch_id")
-  userId         Int      @map("user_id")
-  total          Decimal  @db.Decimal(14, 2)
-  paymentMethods Json?    @map("payment_methods")
-  note           String?  @db.VarChar(255)
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+// امتداد سطر بيع السبائك — يلغي أعمدة NULL من SaleItem
+model BullionLine {
+  id               Int     @id @default(autoincrement())
+  saleItemId       Int     @unique @map("sale_item_id")
+  bullionTypeId    Int?    @map("bullion_type_id")
+  weightPerBullion Decimal @map("weight_per_bullion") @db.Decimal(14, 4)
+  count            Int
+  originalGrams    Decimal @map("original_grams") @db.Decimal(14, 4)
+  refinedGrams     Decimal @map("refined_grams") @db.Decimal(14, 4)
 
-  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
-  user   User   @relation(fields: [userId], references: [id])
-  items  ScrapPurchaseItem[]
+  saleItem    SaleItem     @relation(fields: [saleItemId], references: [id], onDelete: Cascade)
+  bullionType BullionType? @relation(fields: [bullionTypeId], references: [id], onDelete: SetNull)
+
+  @@map("bullion_lines")
+}
+
+// ============================================================
+// PAYMENTS — الدفتر الموحّد لكل مستندات العميل
+// Integrity: الدفعة تتبع مستندًا واحدًا بالضبط (XOR يفرضه movePayment service)
+// ميزة إغلاق الوردية: SELECT method, SUM(amount) ... GROUP BY method
+// ============================================================
+
+model Payment {
+  id              Int          @id @default(autoincrement())
+  branchId        Int          @map("branch_id")
+  docType         DocType      @map("doc_type")
+  saleId          Int?         @map("sale_id")
+  scrapPurchaseId Int?         @map("scrap_purchase_id")
+  scrapDeliveryId Int?         @map("scrap_delivery_id")
+  method          PaymentMethod
+  amount          Decimal      @db.Decimal(14, 2)
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamp(6)
+
+  branch        Branch         @relation("BranchPayments", fields: [branchId], references: [id], onDelete: Cascade)
+  sale          Sale?          @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  scrapPurchase ScrapPurchase? @relation(fields: [scrapPurchaseId], references: [id], onDelete: Cascade)
+  scrapDelivery ScrapDelivery? @relation(fields: [scrapDeliveryId], references: [id], onDelete: Cascade)
+
+  @@index([branchId, createdAt])
+  @@index([saleId])
+  @@index([scrapPurchaseId])
+  @@index([scrapDeliveryId])
+  @@map("payments")
+}
+
+// ============================================================
+// EXPENSES — تخصم من ربح اليوم عند العرض (لا جداول تجميع)
+// ============================================================
+
+model Expense {
+  id         Int         @id @default(autoincrement())
+  branchId   Int         @map("branch_id")
+  userId     Int?        @map("user_id")
+  type       ExpenseType
+  amount     Decimal     @db.Decimal(14, 2)
+  note       String?     @db.VarChar(255)
+  occurredAt DateTime    @default(now()) @map("occurred_at") @db.Timestamp(6)
+
+  branch Branch @relation("BranchExpenses", fields: [branchId], references: [id], onDelete: Cascade)
+  user   User?  @relation("UserExpenses", fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([branchId])
+  @@index([branchId, occurredAt])
+  @@map("expenses")
+}
+
+// ============================================================
+// SCRAP PURCHASES — شراء كسر من العملاء (تحييف + دفع صادر)
+// ============================================================
+
+model ScrapPurchase {
+  id       Int      @id @default(autoincrement())
+  branchId Int      @map("branch_id")
+  userId   Int?     @map("user_id")
+  total    Decimal  @db.Decimal(14, 2) // المدفوع للعميل
+  note     String?  @db.VarChar(255)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+
+  branch   Branch               @relation("BranchScrapPurchases", fields: [branchId], references: [id], onDelete: Cascade)
+  user     User?                @relation("UserScrapPurchases", fields: [userId], references: [id], onDelete: SetNull)
+  items    ScrapPurchaseItem[]
+  payments Payment[]
+
   @@index([branchId, createdAt])
   @@map("scrap_purchases")
 }
@@ -291,11 +411,11 @@ model ScrapPurchaseItem {
   id                 Int     @id @default(autoincrement())
   purchaseId         Int     @map("purchase_id")
   name               String? @db.VarChar(100)
-  weightGrams        Decimal @map("weight_grams") @db.Decimal(14, 4)
-  carat              Decimal @db.Decimal(7, 2)
-  pricePerGram       Decimal @default(0) @map("price_per_gram") @db.Decimal(14, 2)
+  rawWeightGrams     Decimal @map("raw_weight_grams") @db.Decimal(14, 4)
+  carat              Decimal @db.Decimal(7, 2)                        // 925 / 800 / ...
   refinedWeightGrams Decimal @map("refined_weight_grams") @db.Decimal(14, 4)
-  price              Decimal @default(0) @db.Decimal(14, 2)
+  pricePerGram       Decimal @map("price_per_gram") @db.Decimal(14, 2)
+  price              Decimal @db.Decimal(14, 2)                       // ppg × refined
 
   purchase ScrapPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
 
@@ -303,220 +423,207 @@ model ScrapPurchaseItem {
   @@map("scrap_purchase_items")
 }
 
-// --------------------------------------------
-// Scrap deliveries — sell kasr (scrap) silver to traders.
-// Profit = (deliveredWeight × sellingPricePerGram) −
-//          (deliveredWeight × branchAvgPurchaseCostPerGram)
-// where the average cost is Σ(item prices) ÷ Σ(refined weights)
-// over all of the branch's scrap purchases. The delivered weight
-// is deducted from the branch's kasr balance.
-// --------------------------------------------
+// ============================================================
+// SCRAP DELIVERIES — تسليم فضة لتاجر من أي نوع رصيد (ربح محسوب)
+// ============================================================
+
 model ScrapDelivery {
-  id             Int      @id @default(autoincrement())
-  branchId       Int      @map("branch_id")
-  userId         Int      @map("user_id")
-  sourceType     String   @default("KASR") @map("source_type") @db.VarChar(10)
-  weightGrams    Decimal  @map("weight_grams") @db.Decimal(14, 4)
-  pricePerGram   Decimal  @map("price_per_gram") @db.Decimal(14, 2)
-  total          Decimal  @db.Decimal(14, 2)
-  avgCostPerGram Decimal  @map("avg_cost_per_gram") @db.Decimal(14, 2)
-  costTotal      Decimal  @map("cost_total") @db.Decimal(14, 2)
-  profit         Decimal  @db.Decimal(14, 2)
-  paymentMethods Json?    @map("payment_methods")
-  note           String?  @db.VarChar(255)
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  id             Int         @id @default(autoincrement())
+  branchId       Int         @map("branch_id")
+  userId         Int?        @map("user_id")
+  sourceType     SilverType  @map("source_type")
+  weightGrams    Decimal     @map("weight_grams") @db.Decimal(14, 4)
+  pricePerGram   Decimal     @map("price_per_gram") @db.Decimal(14, 2)
+  total          Decimal     @db.Decimal(14, 2)
+  avgCostPerGram Decimal     @map("avg_cost_per_gram") @db.Decimal(14, 2) // snapshot
+  costTotal      Decimal     @map("cost_total") @db.Decimal(14, 2)         // snapshot
+  profit         Decimal     @db.Decimal(14, 2)                              // snapshot نهائي
+  note           String?     @db.VarChar(255)
+  createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamp(6)
 
-  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
-  user   User   @relation(fields: [userId], references: [id])
+  branch   Branch   @relation("BranchScrapDeliveries", fields: [branchId], references: [id], onDelete: Cascade)
+  user     User?    @relation("UserScrapDeliveries", fields: [userId], references: [id], onDelete: SetNull)
+  payments Payment[]
 
-  @@index([branchId])
   @@index([branchId, createdAt])
   @@map("scrap_deliveries")
 }
 
-// --------------------------------------------
-// Expenses — rent, electricity, water, cleaning, polishing
-// tools, daily wages, other. Deducted from the branch's
-// daily sales on the day the expense is recorded.
-// --------------------------------------------
-model Expense {
-  id        Int      @id @default(autoincrement())
-  branchId  Int      @map("branch_id")
-  userId    Int      @map("user_id")
-  category  String   @db.VarChar(30)
-  amount    Decimal  @db.Decimal(14, 2)
-  note      String?  @db.VarChar(255)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+// ============================================================
+// SUPPLIERS — دورة كاملة: فاتورة استلام + تقسيم دفعات + سداد
+// الإجمالي غير مسجَّل عمدًا — المتبقي = التقسيم − المدفوع
+// ============================================================
 
-  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
-  user   User   @relation(fields: [userId], references: [id])
-
-  @@index([branchId])
-  @@index([branchId, createdAt])
-  @@map("expenses")
-}
-
-// --------------------------------------------
-// Suppliers — global list of silver providers (admin-managed).
-// Deletion is soft (isActive=false) to keep invoices history.
-// --------------------------------------------
-model Supplier {
-  id        Int      @id @default(autoincrement())
-  name      String   @db.VarChar(100)
-  phone     String?  @db.VarChar(30)
-  address   String?  @db.VarChar(255)
-  isActive  Boolean  @default(true) @map("is_active")
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamp(6)
-  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
-
-  invoices SupplierInvoice[]
-
-  @@map("suppliers")
-}
-
-// --------------------------------------------
-// Supplier invoices — silver received from a supplier into a
-// specific branch. Increases that branch's men/women silver
-// balance by type. Remaining balance (EGP) = total − Σ(payment egpValue).
-// --------------------------------------------
 model SupplierInvoice {
   id         Int      @id @default(autoincrement())
   supplierId Int      @map("supplier_id")
   branchId   Int      @map("branch_id")
-  userId     Int      @map("user_id")
-  total         Decimal  @db.Decimal(14, 2)
-  advanceAmount Decimal  @default(0) @map("advance_amount") @db.Decimal(14, 2)
-  paidAmount    Decimal  @default(0) @map("paid_amount") @db.Decimal(14, 2)
-  note          String?  @db.VarChar(255)
-  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  note       String?  @db.VarChar(255)
+  advanceAmount Decimal @default(0) @map("advance_amount") @db.Decimal(14, 2) // قيمة المقدم بالجنيه — يُخصم من نصيب طريقته
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamp(6)
 
-  supplier Supplier        @relation(fields: [supplierId], references: [id], onDelete: Cascade)
-  branch   Branch          @relation(fields: [branchId], references: [id])
-  user     User            @relation(fields: [userId], references: [id])
+  supplier Supplier                @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  branch   Branch                  @relation("BranchSupplierInvoices", fields: [branchId], references: [id], onDelete: Cascade)
   items    SupplierInvoiceItem[]
-  payments SupplierPayment[]
   terms    SupplierInvoiceTerm[]
+  payments SupplierInvoicePayment[]
+  advances SupplierInvoiceAdvance[]
 
   @@index([supplierId])
-  @@index([branchId])
   @@index([branchId, createdAt])
   @@map("supplier_invoices")
 }
 
-// --------------------------------------------
-// Invoice items — silver classified by system type (men/women).
-// price = weight × pricePerGram.
-// --------------------------------------------
 model SupplierInvoiceItem {
-  id           Int     @id @default(autoincrement())
-  invoiceId    Int     @map("invoice_id")
-  systemTypeId Int     @map("system_type_id")
-  weightGrams  Decimal @map("weight_grams") @db.Decimal(14, 4)
-  pricePerGram Decimal @map("price_per_gram") @db.Decimal(14, 2)
-  price        Decimal @db.Decimal(14, 2)
+  id           Int        @id @default(autoincrement())
+  invoiceId    Int        @map("invoice_id")
+  silverType   SilverType // MEN | WOMEN فقط
+  weightGrams  Decimal    @map("weight_grams") @db.Decimal(14, 4)
+  pricePerGram Decimal    @map("price_per_gram") @db.Decimal(14, 2)
+  price        Decimal    @db.Decimal(14, 2)
 
-  invoice    SupplierInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
-  systemType SystemType      @relation(fields: [systemTypeId], references: [id])
+  invoice SupplierInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
 
-  @@index([invoiceId])
-  @@index([invoiceId, systemTypeId])
+  @@index([invoiceId, silverType])
   @@map("supplier_invoice_items")
 }
 
-// --------------------------------------------
-// Supplier payments — EGP/USD/SILVER. Every payment stores its
-// converted EGP value (usdRate / silverPricePerGram entered by admin).
-// SILVER payments deduct the weight from the invoice branch's kasr.
-// --------------------------------------------
-model SupplierPayment {
-  id                 Int                   @id @default(autoincrement())
-  invoiceId          Int                   @map("invoice_id")
-  userId             Int                   @map("user_id")
-  method             SupplierPaymentMethod @map("method")
-  amount             Decimal               @db.Decimal(14, 4)
-  silverType         SilverSource?         @map("silver_type")
-  usdRate            Decimal?              @map("usd_rate") @db.Decimal(14, 4)
-  silverPricePerGram Decimal?              @map("silver_price_per_gram") @db.Decimal(14, 4)
-  egpValue           Decimal               @map("egp_value") @db.Decimal(14, 2)
-  note               String?               @db.VarChar(255)
-  createdAt          DateTime              @default(now()) @map("created_at") @db.Timestamp(6)
-
-  invoice SupplierInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
-  user    User            @relation(fields: [userId], references: [id])
-
-  @@index([invoiceId])
-  @@map("supplier_payments")
-}
-
-// --------------------------------------------
-// Invoice payment terms (تقسيم الدفعات) — the agreed split of how the
-// invoice's remaining amount will be paid, e.g. 10,000 EGP + 100 USD +
-// 12g silver. Each term's amount is in its own unit (EGP/مبلغ، USD/دولار،
-// SILVER/جرام). usdRate / silverPricePerGram are reference values agreed at
-// invoice time; the actual egpValue of a payment uses the rate entered at
-// payment time. remainingByMethod = term.amount − Σ(payments of that method).
-// --------------------------------------------
 model SupplierInvoiceTerm {
-  id                 Int                   @id @default(autoincrement())
-  invoiceId          Int                   @map("invoice_id")
-  method             SupplierPaymentMethod @map("method")
-  amount             Decimal               @db.Decimal(14, 4)
-  usdRate            Decimal?              @map("usd_rate") @db.Decimal(14, 4)
-  silverType         SilverSource?         @map("silver_type")
-  silverPricePerGram Decimal?              @map("silver_price_per_gram") @db.Decimal(14, 4)
-  createdAt          DateTime              @default(now()) @map("created_at") @db.Timestamp(6)
+  id        Int               @id @default(autoincrement())
+  invoiceId Int               @map("invoice_id")
+  method    SupplierPayMethod // نصيب بوحدته الأصلية
+  amount    Decimal           @db.Decimal(14, 4)
 
   invoice SupplierInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
 
+  @@unique([invoiceId, method]) // طريقة فريدة داخل التقسيم
   @@index([invoiceId])
   @@map("supplier_invoice_terms")
 }
 
-// --------------------------------------------
-// Silver log — history of silver balance changes per branch
-// (manual edits, inter-branch transfers, supplier invoices/payments).
-// deltaGrams is signed (+/−) per silver type.
-// --------------------------------------------
-model SilverLog {
-  id         Int            @id @default(autoincrement())
-  branchId   Int            @map("branch_id")
-  type       SilverSource   @map("type")
-  deltaGrams Decimal        @map("delta_grams") @db.Decimal(14, 4)
-  reason     SilverLogReason
-  note       String?        @db.VarChar(255)
-  userId     Int?           @map("user_id")
-  createdAt  DateTime       @default(now()) @map("created_at") @db.Timestamp(6)
+model SupplierInvoicePayment {
+  id                 Int               @id @default(autoincrement())
+  invoiceId          Int               @map("invoice_id")
+  method             SupplierPayMethod
+  amount             Decimal           @db.Decimal(14, 4)                 // بوحدة الطريقة
+  silverType         SilverType?       @map("silver_type")                // لو SILVER
+  usdRate            Decimal?          @map("usd_rate") @db.Decimal(14, 4) // لو USD
+  silverPricePerGram Decimal?          @map("silver_price_per_gram") @db.Decimal(14, 4)
+  egpValue           Decimal           @map("egp_value") @db.Decimal(14, 2) // snapshot وقت الدفع
+  isAdvance          Boolean           @default(false) @map("is_advance") // علم المقدم (سجلات قديمة)
+  remainingBefore    String?           @map("remaining_before") @db.Text   // JSON: المتبقي لكل طريقة قبل الدفعة
+  remainingAfter     String?           @map("remaining_after")  @db.Text   // JSON: المتبقي لكل طريقة بعد الدفعة
+  note               String?           @db.VarChar(255)
+  createdAt          DateTime          @default(now()) @map("created_at") @db.Timestamp(6)
 
-  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
-  user   User?  @relation(fields: [userId], references: [id])
+  invoice SupplierInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
 
-  @@index([branchId, createdAt])
-  @@map("silver_logs")
+  @@index([invoiceId, method])
+  @@map("supplier_invoice_payments")
 }
 
-// --------------------------------------------
-// Admin silver purchase additions — weight added to a branch's
-// silver balance with a price per gram chosen by the admin.
-// price = weight × pricePerGram. These feed the average purchase
-// price of silver per branch (men+women combined), alongside the
-// supplier invoices.
-// --------------------------------------------
-model SilverPurchase {
-  id           Int          @id @default(autoincrement())
-  branchId     Int          @map("branch_id")
-  userId       Int          @map("user_id")
-  type         SilverSource @map("type")
-  weightGrams  Decimal      @map("weight_grams") @db.Decimal(14, 4)
-  pricePerGram Decimal      @map("price_per_gram") @db.Decimal(14, 2)
-  price        Decimal      @db.Decimal(14, 2)
-  note         String?      @db.VarChar(255)
-  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamp(6)
+model SupplierInvoiceAdvance {
+  id                 Int               @id @default(autoincrement())
+  invoiceId          Int               @map("invoice_id")
+  method             SupplierPayMethod // الطريقة التي دُفع بها المقدم — يُخصم من نصيبها
+  amount             Decimal           @db.Decimal(14, 4)                 // بوحدتها الأصلية
+  silverType         SilverType?       @map("silver_type")
+  usdRate            Decimal?          @map("usd_rate") @db.Decimal(14, 4)
+  silverPricePerGram Decimal?          @map("silver_price_per_gram") @db.Decimal(14, 4)
+  egpValue           Decimal           @map("egp_value") @db.Decimal(14, 2)
+  note               String?           @db.VarChar(255)
+  createdAt          DateTime          @default(now()) @map("created_at") @db.Timestamp(6)
+
+  invoice SupplierInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+  @@map("supplier_invoice_advances")
+}
+
+// ============================================================
+// BULLIONS — مخزون سبائك بالمصنّع؛ الرصيد المحيَّف يُحسب ولا يُخزَّن
+// ============================================================
+
+model BranchBullion {
+  id              Int       @id @default(autoincrement())
+  branchId        Int       @map("branch_id")
+  bullionTypeId   Int?      @map("bullion_type_id")
+  weightPerBullion Decimal @db.Decimal(14, 4) @map("weight_per_bullion")
+  count           Int       @default(0)
+
+  branch     Branch      @relation("BranchBullions", fields: [branchId], references: [id], onDelete: Cascade)
+  bullionType BullionType? @relation(fields: [bullionTypeId], references: [id], onDelete: SetNull)
+
+  @@unique([branchId, bullionTypeId, weightPerBullion])
+  @@index([branchId])
+  @@map("branch_bullions")
+}
+
+// ============================================================
+// TRANSFERS & CONVERSIONS — بين الفروع وداخليًا، بحركات موقعة
+// ============================================================
+
+model SilverTransfer {
+  id           Int      @id @default(autoincrement())
+  fromBranchId Int      @map("from_branch_id")
+  toBranchId   Int      @map("to_branch_id")
+  note         String?  @db.VarChar(255)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+
+  fromBranch Branch               @relation("TransfersOut", fields: [fromBranchId], references: [id], onDelete: Cascade)
+  toBranch   Branch               @relation("TransfersIn", fields: [toBranchId], references: [id], onDelete: Cascade)
+  lines      SilverTransferLine[]
+
+  @@index([createdAt])
+  @@map("silver_transfers")
+}
+
+model SilverTransferLine {
+  id         Int        @id @default(autoincrement())
+  transferId Int        @map("transfer_id")
+  type       SilverType
+  grams      Decimal    @db.Decimal(14, 4)
+
+  transfer SilverTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+
+  @@index([transferId])
+  @@map("silver_transfer_lines")
+}
+
+model SilverConversion {
+  id                 Int        @id @default(autoincrement())
+  branchId           Int        @map("branch_id")
+  gramsIn            Decimal    @map("grams_in") @db.Decimal(14, 4) // من SCRAP
+  toType             SilverType // MEN | WOMEN | BULLION
+  pricePerGramSource Decimal    @map("price_per_gram_source") @db.Decimal(14, 2)
+  pricePerGramTarget Decimal    @map("price_per_gram_target") @db.Decimal(14, 2)
+  createdAt          DateTime   @default(now()) @map("created_at") @db.Timestamp(6)
 
   branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
-  user   User   @relation(fields: [userId], references: [id])
 
-  @@index([branchId])
-  @@index([branchId, type])
   @@index([branchId, createdAt])
-  @@map("silver_purchases")
+  @@map("silver_conversions")
+}
+
+// ============================================================
+// CUSTOMERS & SETTINGS
+// ============================================================
+
+model Customer {
+  id        Int      @id @default(autoincrement())
+  name      String   @db.VarChar(100)
+  phone     String   @db.VarChar(30)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  @@map("customers")
+}
+
+model SystemSetting {
+  key       String   @unique @db.VarChar(100)
+  value     String   @db.Text
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
+  updatedBy Int?     @map("updated_by")
+
+  @@map("system_settings")
 }

@@ -306,16 +306,19 @@ function SupplierFormDialog({
   open,
   onOpenChange,
   supplier,
+  branches,
   onSaved,
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
   supplier: Supplier | null
+  branches: Branch[]
   onSaved: () => void
 }) {
   const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
   const [address, setAddress] = useState('')
+  const [branchId, setBranchId] = useState('')
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
@@ -323,6 +326,7 @@ function SupplierFormDialog({
       setName(supplier?.name ?? '')
       setPhone(supplier?.phone ?? '')
       setAddress(supplier?.address ?? '')
+      setBranchId(supplier?.branchId ? String(supplier.branchId) : '')
     }
   }, [open, supplier])
 
@@ -332,10 +336,10 @@ function SupplierFormDialog({
     setLoading(true)
     try {
       if (supplier) {
-        await api.patch(`/suppliers/${supplier.id}`, { name: name.trim(), phone: phone.trim() || null, address: address.trim() || null })
+        await api.patch(`/suppliers/${supplier.id}`, { name: name.trim(), phone: phone.trim() || null, address: address.trim() || null, branchId: Number(branchId) })
         toast.success('تم تعديل المورد')
       } else {
-        await api.post('/suppliers', { name: name.trim(), phone: phone.trim() || null, address: address.trim() || null })
+        await api.post('/suppliers', { name: name.trim(), phone: phone.trim() || null, address: address.trim() || null, branchId: Number(branchId) })
         toast.success('تمت إضافة المورد')
       }
       onSaved()
@@ -368,12 +372,19 @@ function SupplierFormDialog({
               <Label>العنوان (اختياري)</Label>
               <Input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="مثال: وسط البلد، القاهرة" />
             </div>
+            <div className="space-y-1">
+              <Label>الفرع</Label>
+              <Select value={branchId} onValueChange={setBranchId} required>
+                <SelectTrigger><SelectValue placeholder="اختر الفرع" /></SelectTrigger>
+                <SelectContent>{branches.map((b) => <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               إلغاء
             </Button>
-            <Button type="submit" disabled={loading || !name.trim()}>
+            <Button type="submit" disabled={loading || !name.trim() || !branchId}>
               {loading && <Loader2 className="h-4 w-4 animate-spin" />}
               {supplier ? 'حفظ' : 'إضافة'}
             </Button>
@@ -399,6 +410,7 @@ function AddInvoiceDialog({
   types: SystemType[]
   onSaved: () => void
 }) {
+  const invoiceTypes = types.filter((type) => type.slug === 'men' || type.slug === 'women')
   const [branchId, setBranchId] = useState('')
   const [items, setItems] = useState<Array<{ systemTypeId: number; weight: string; ppg: string }>>([])
   const [terms, setTerms] = useState<TermRow[]>([])
@@ -410,7 +422,7 @@ function AddInvoiceDialog({
   useEffect(() => {
     if (open) {
       setBranchId('')
-      setItems(types.length ? [{ systemTypeId: types[0].id, weight: '', ppg: '' }] : [])
+      setItems(invoiceTypes.length ? [{ systemTypeId: invoiceTypes[0].id, weight: '', ppg: '' }] : [])
       setTerms([])
       setAdvanceEnabled(false)
       setAdvanceRow(emptyPayment())
@@ -468,7 +480,7 @@ function AddInvoiceDialog({
       await api.post(`/suppliers/${supplier?.id}/invoices`, {
         branchId: Number(branchId),
         items: validItems.map((it) => ({
-          systemTypeId: it.systemTypeId,
+          silverType: invoiceTypes.find((type) => type.id === it.systemTypeId)?.slug.toUpperCase(),
           weightGrams: Number(it.weight),
           pricePerGram: Number(it.ppg) > 0 ? Number(it.ppg) : 0,
         })),
@@ -543,7 +555,7 @@ function AddInvoiceDialog({
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            {types.map((t) => (
+                            {invoiceTypes.map((t) => (
                               <SelectItem key={t.id} value={String(t.id)}>
                                 {t.name}
                               </SelectItem>
@@ -601,7 +613,7 @@ function AddInvoiceDialog({
                   variant="outline"
                   className="w-full gap-2"
                   onClick={() =>
-                    setItems((prev) => [...prev, { systemTypeId: types[0]?.id ?? 0, weight: '', ppg: '' }])
+                    setItems((prev) => [...prev, { systemTypeId: invoiceTypes[0]?.id ?? 0, weight: '', ppg: '' }])
                   }
                 >
                   <Plus className="h-4 w-4" />
@@ -618,11 +630,11 @@ function AddInvoiceDialog({
             <div className="space-y-2">
               <p className="flex items-center gap-2 text-sm font-semibold">
                 <Coins className="h-4 w-4 text-primary" />
-                طرق السداد (المتبقي للمورد)
+                طرق السداد (إجمالي الفاتورة)
               </p>
               <p className="text-xs text-muted-foreground">
-                اكتب كل طريقة كما ستُسدد (فلوس / فضة / دولار) — إجمالي الفاتورة غير محدد ومقداره متغير، فيُسجَّل
-                المبلغ المتبقي لكل طريقة فقط.
+                اكتب القيمة الكاملة لكل طريقة كما ستُسدد (فلوس / فضة / دولار). المقدم الذي تُدخله أدناه هو جزء من
+                هذه القيمة ويُخصم تلقائيًا من المتبقي لكل طريقة — فلا تُقصّر القيم هنا بسبب المقدم.
               </p>
               {terms.map((t, i) => (
                 <TermRowEditor
@@ -649,7 +661,8 @@ function AddInvoiceDialog({
                 المقدم
               </p>
               <p className="text-xs text-muted-foreground">
-                مبلغ عاجل يُدفع للمورد الآن — جنيه أو دولار أو فضة، ويُخصم من المتبقي بطريقة السداد نفسها.
+                مبلغ عاجل يُدفع للمورد الآن من ضمن إجمالي الفاتورة — الجنيه أو الدولار أو الفضة هنا تُخصم من
+                المتبقي لطريقة السداد نفسها.
               </p>
               <label className="flex items-center gap-2 text-sm font-medium">
                 <Checkbox
@@ -828,7 +841,7 @@ function InvoicesDialog({
     if (!supplierId) return
     setLoading(true)
     try {
-      const res = await api.get<{ items: SupplierInvoice[] }>(`/suppliers/${supplierId}/invoices?limit=100`)
+      const res = await api.get<{ items: SupplierInvoice[] }>(`/suppliers/${supplierId}/invoices`)
       setInvoices(res.items)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'تعذر تحميل الفواتير')
@@ -918,7 +931,7 @@ function InvoicesDialog({
                     <tbody>
                       {inv.items.map((it) => (
                         <tr key={it.id} className="border-b last:border-0">
-                          <td className="px-3 py-2">{it.systemType?.name ?? '—'}</td>
+                          <td className="px-3 py-2">{it.systemType?.name ?? (it.silverType ? SILVER_TYPE_LABELS[it.silverType] : '—')}</td>
                           <td className="px-3 py-2 tabular-nums">{fmt3(it.weightGrams)} جم</td>
                           <td className="px-3 py-2 tabular-nums">{fmt(it.pricePerGram)}</td>
                           <td className="px-3 py-2 tabular-nums font-medium">{fmt(it.price)}</td>
@@ -1018,9 +1031,14 @@ function SupplierCard({
   onAddInvoice: (s: Supplier) => void
   onViewInvoices: (s: Supplier) => void
 }) {
-  const hasOutstanding =
+  const hasPayments =
     supplier.balance > 0.005 ||
     Object.values(supplier.remainingByMethod ?? {}).some((v) => (v ?? 0) > 0.005)
+  const remaining = supplier.remainingByMethod ?? {}
+  const egpRemaining = remaining.EGP ?? 0
+  const usdRemaining = remaining.USD ?? 0
+  const silverRemaining = remaining.SILVER ?? 0
+
   return (
     <Card className="flex flex-col">
       <CardHeader className="flex flex-row items-start justify-between space-y-0">
@@ -1060,21 +1078,36 @@ function SupplierCard({
             <span className="text-sm font-medium">الحالة</span>
             <Badge variant="outline">ليس لديه فواتير</Badge>
           </div>
-        ) : !hasOutstanding ? (
+        ) : !hasPayments ? (
           <div className="flex items-center justify-between rounded-lg bg-emerald-500/10 px-3 py-2">
             <span className="text-sm font-medium">الحالة</span>
-            <Badge className="bg-emerald-600">تم دفع جميع الدفعات</Badge>
+            <Badge className="bg-emerald-600">مدفوع بالكامل</Badge>
           </div>
         ) : (
           <div className="flex items-center justify-between rounded-lg bg-red-500/10 px-3 py-2">
             <span className="text-sm font-medium">مستحق له</span>
-            <Badge variant="destructive">متبقي له دفعات</Badge>
+            <Badge variant="destructive">باقي له دفعات</Badge>
           </div>
         )}
-        {hasOutstanding && (
+        {hasPayments && (
           <div className="rounded-lg bg-muted/60 px-3 py-2">
-            <p className="mb-1.5 text-xs font-medium text-muted-foreground">المتبقي بكل طريقة دفع</p>
-            <RemainingChips rem={supplier.remainingByMethod} />
+            <p className="mb-1.5 text-xs font-medium text-muted-foreground">مجموع الدفعات</p>
+            <div className="grid grid-cols-3 gap-2 text-xs">
+              <div className="flex items-center gap-1">
+                <span className="text-primary">ج.م</span>
+                <span className="font-semibold tabular-nums">{fmt3(egpRemaining)}</span>
+              </div>
+              {usdRemaining > 0 && (
+                <div className="flex items-center gap-1">
+                  <span className="text-primary">$</span>
+                  <span className="font-semibold tabular-nums">{fmt(usdRemaining)}</span>
+                </div>
+              )}
+              <div className="flex items-center gap-1">
+                <span className="text-primary">جم فضة</span>
+                <span className="font-semibold tabular-nums">{fmt3(silverRemaining)}</span>
+              </div>
+            </div>
           </div>
         )}
         <div className="flex items-center justify-between rounded-lg bg-muted/60 px-3 py-2">
@@ -1191,8 +1224,8 @@ export default function SuppliersPage() {
         </Stagger>
       )}
 
-      <SupplierFormDialog open={createOpen} onOpenChange={setCreateOpen} supplier={null} onSaved={refresh} />
-      <SupplierFormDialog open={Boolean(editing)} onOpenChange={(v) => !v && setEditing(null)} supplier={editing} onSaved={refresh} />
+      <SupplierFormDialog open={createOpen} onOpenChange={setCreateOpen} supplier={null} branches={branches} onSaved={refresh} />
+      <SupplierFormDialog open={Boolean(editing)} onOpenChange={(v) => !v && setEditing(null)} supplier={editing} branches={branches} onSaved={refresh} />
 
       <Dialog open={Boolean(deleting)} onOpenChange={(v) => !v && setDeleting(null)}>
         <DialogContent>

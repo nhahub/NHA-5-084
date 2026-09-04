@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowLeftRight, BadgePlus, Coins, Loader2, Plus, X } from 'lucide-react'
+import { BadgePlus, Coins, Loader2, Plus, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { getSocket } from '@/lib/socket'
-import type { Branch, BullionStock, BullionStockItem } from '@/lib/types'
+import type { BullionStock, BullionStockItem, BullionType } from '@/lib/types'
+import { fmtNumber as fm } from '@/lib/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -18,42 +19,29 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 
-function fmt3(n: number): string {
-  return (Math.round((n + Math.abs(n) * 1e-12) * 1000) / 1000).toLocaleString('ar-EG', {
-    maximumFractionDigits: 3,
-  })
-}
+const fmt3 = (n: number) => fm(n, 3)
 
 interface AddRow {
-  manufacturer: string
+  bullionTypeId: string
   weight: string
   count: string
 }
 
-interface TransferRow {
-  manufacturer: string
-  weight: string
-  count: string
-}
+const EMPTY_ADD_ROW: AddRow = { bullionTypeId: '', weight: '', count: '' }
 
 export default function BullionCard({
   branchId,
   isAdmin,
-  branches,
+  bullionTypes,
 }: {
   branchId: number
   isAdmin: boolean
-  branches: Branch[]
+  bullionTypes: BullionType[]
 }) {
   const [stock, setStock] = useState<BullionStock | null>(null)
   const [loading, setLoading] = useState(true)
-  const [addRows, setAddRows] = useState<AddRow[]>([{ manufacturer: '', weight: '', count: '' }])
+  const [addRows, setAddRows] = useState<AddRow[]>([{ ...EMPTY_ADD_ROW }])
   const [adding, setAdding] = useState(false)
-  const [transferTo, setTransferTo] = useState('')
-  const [transferRows, setTransferRows] = useState<TransferRow[]>([
-    { manufacturer: '', weight: '', count: '' },
-  ])
-  const [transferring, setTransferring] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -87,67 +75,29 @@ export default function BullionCard({
     setAddRows((prev) => prev.map((r, idx) => (idx === i ? { ...r, ...patch } : r)))
   }
 
-  function setTransferRow(i: number, patch: Partial<TransferRow>) {
-    setTransferRows((prev) => prev.map((r, idx) => (idx === i ? { ...r, ...patch } : r)))
-  }
-
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault()
     const items = addRows
       .map((r) => ({
-        manufacturer: r.manufacturer.trim(),
+        bullionTypeId: Number(r.bullionTypeId),
         weightPerBullion: Number(r.weight),
         count: Number(r.count),
       }))
-      .filter((r) => r.manufacturer && r.weightPerBullion > 0 && r.count > 0)
+      .filter((r) => r.bullionTypeId > 0 && r.weightPerBullion > 0 && r.count > 0)
     if (items.length === 0) {
-      toast.error('أدخل الشركة المصنعة ووزن السبيكة والعدد')
+      toast.error('اختر نوع السبيكة ووزنها وعددها')
       return
     }
     setAdding(true)
     try {
       await api.post(`/branches/${branchId}/bullions`, { items })
       toast.success('تمت إضافة السبائك للمخزون')
-      setAddRows([{ manufacturer: '', weight: '', count: '' }])
+      setAddRows([{ ...EMPTY_ADD_ROW }])
       load()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'تعذرت الإضافة')
     } finally {
       setAdding(false)
-    }
-  }
-
-  async function handleTransfer(e: React.FormEvent) {
-    e.preventDefault()
-    if (!transferTo) {
-      toast.error('اختر الفرع الوجهة')
-      return
-    }
-    const items = transferRows
-      .map((r) => ({
-        manufacturer: r.manufacturer.trim(),
-        weightPerBullion: Number(r.weight),
-        count: Number(r.count),
-      }))
-      .filter((r) => r.manufacturer && r.weightPerBullion > 0 && r.count > 0)
-    if (items.length === 0) {
-      toast.error('أدخل صنفاً واحداً على الأقل للتحويل')
-      return
-    }
-    setTransferring(true)
-    try {
-      await api.post(`/branches/${branchId}/bullions/transfer`, {
-        toBranchId: Number(transferTo),
-        items,
-      })
-      toast.success('تم تحويل السبائك للفرع الآخر')
-      setTransferTo('')
-      setTransferRows([{ manufacturer: '', weight: '', count: '' }])
-      load()
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'تعذر التحويل')
-    } finally {
-      setTransferring(false)
     }
   }
 
@@ -167,113 +117,28 @@ export default function BullionCard({
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
-        <form onSubmit={handleAdd} className="space-y-3 rounded-lg border p-3">
-          <p className="text-sm font-medium">إضافة سبائك للمخزون</p>
-          <div className="space-y-2">
-            {addRows.map((r, i) => (
-              <div key={i} className="flex items-end gap-2">
-                <div className="flex-[2] space-y-1">
-                  <Label>الشركة المصنعة</Label>
-                  <Input
-                    value={r.manufacturer}
-                    onChange={(e) => setAddRow(i, { manufacturer: e.target.value })}
-                    placeholder="مثال: سلسلة الماس"
-                  />
-                </div>
-                <div className="flex-1 space-y-1">
-                  <Label>وزن السبيكة (جم)</Label>
-                  <Input
-                    dir="ltr"
-                    type="number"
-                    min={0}
-                    step="0.001"
-                    value={r.weight}
-                    onChange={(e) => setAddRow(i, { weight: e.target.value })}
-                    placeholder="مثال: 100"
-                  />
-                </div>
-                <div className="flex-1 space-y-1">
-                  <Label>العدد</Label>
-                  <Input
-                    dir="ltr"
-                    type="number"
-                    min={1}
-                    step={1}
-                    value={r.count}
-                    onChange={(e) => setAddRow(i, { count: e.target.value })}
-                    placeholder="مثال: 5"
-                  />
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => setAddRows((prev) => prev.filter((_, idx) => idx !== i))}
-                >
-                  <X className="h-4 w-4" />
-                </Button>
-              </div>
-            ))}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="w-full gap-2"
-              onClick={() => setAddRows((prev) => [...prev, { manufacturer: '', weight: '', count: '' }])}
-            >
-              <Plus className="h-4 w-4" />
-              إضافة صنف
-            </Button>
-          </div>
-          <Button type="submit" className="w-full gap-2" disabled={adding}>
-            {adding && <Loader2 className="h-4 w-4 animate-spin" />}
-            <BadgePlus className="h-4 w-4" />
-            إضافة السبائك
-          </Button>
-        </form>
-
-        <div className="space-y-2">
-          <p className="text-sm font-medium">المخزون الحالي</p>
-          {!stock || stock.items.length === 0 ? (
-            <p className="py-4 text-center text-sm text-muted-foreground">لا توجد سبائك في المخزون</p>
-          ) : (
-            stock.items.map((it) => <BullionRow key={it.id} item={it} />)
-          )}
-        </div>
-
         {isAdmin && (
-          <form onSubmit={handleTransfer} className="space-y-3 rounded-lg border p-3">
-            <p className="text-sm font-medium">تحويل سبائك لفرع آخر</p>
+          <form onSubmit={handleAdd} className="space-y-3 rounded-lg border p-3">
+            <p className="text-sm font-medium">إضافة سبائك للمخزون</p>
             <div className="space-y-2">
-              <Label>الفرع الوجهة</Label>
-              <Select value={transferTo} onValueChange={setTransferTo}>
-                <SelectTrigger>
-                  <SelectValue placeholder="اختر الفرع" />
-                </SelectTrigger>
-                <SelectContent>
-                  {branches
-                    .filter((b) => b.id !== branchId)
-                    .map((b) => (
-                      <SelectItem key={b.id} value={String(b.id)}>
-                        {b.name}
-                      </SelectItem>
-                    ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label>السبائك المرسلة</Label>
-              {transferRows.map((r, i) => (
-                <div key={i} className="flex items-end gap-2">
-                  <div className="flex-[2] space-y-1">
-                    <Label>الشركة المصنعة</Label>
-                    <Input
-                      value={r.manufacturer}
-                      onChange={(e) => setTransferRow(i, { manufacturer: e.target.value })}
-                      placeholder="نفس اسم الشركة في المخزون"
-                    />
+              {addRows.map((r, i) => (
+                <div key={i} className="flex flex-wrap items-end gap-2">
+                  <div className="min-w-[8rem] flex-[2] space-y-1">
+                    <Label>نوع السبيكة</Label>
+                    <Select value={r.bullionTypeId} onValueChange={(v) => setAddRow(i, { bullionTypeId: v })}>
+                      <SelectTrigger>
+                        <SelectValue placeholder="اختر النوع" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {bullionTypes.map((bt) => (
+                          <SelectItem key={bt.id} value={String(bt.id)}>
+                            {bt.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   </div>
-                  <div className="flex-1 space-y-1">
+                  <div className="min-w-[6rem] flex-1 space-y-1">
                     <Label>وزن السبيكة (جم)</Label>
                     <Input
                       dir="ltr"
@@ -281,10 +146,11 @@ export default function BullionCard({
                       min={0}
                       step="0.001"
                       value={r.weight}
-                      onChange={(e) => setTransferRow(i, { weight: e.target.value })}
+                      onChange={(e) => setAddRow(i, { weight: e.target.value })}
+                      placeholder="100"
                     />
                   </div>
-                  <div className="flex-1 space-y-1">
+                  <div className="min-w-[5rem] flex-1 space-y-1">
                     <Label>العدد</Label>
                     <Input
                       dir="ltr"
@@ -292,14 +158,15 @@ export default function BullionCard({
                       min={1}
                       step={1}
                       value={r.count}
-                      onChange={(e) => setTransferRow(i, { count: e.target.value })}
+                      onChange={(e) => setAddRow(i, { count: e.target.value })}
+                      placeholder="5"
                     />
                   </div>
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
-                    onClick={() => setTransferRows((prev) => prev.filter((_, idx) => idx !== i))}
+                    onClick={() => setAddRows((prev) => prev.filter((_, idx) => idx !== i))}
                   >
                     <X className="h-4 w-4" />
                   </Button>
@@ -310,21 +177,28 @@ export default function BullionCard({
                 variant="outline"
                 size="sm"
                 className="w-full gap-2"
-                onClick={() =>
-                  setTransferRows((prev) => [...prev, { manufacturer: '', weight: '', count: '' }])
-                }
+                onClick={() => setAddRows((prev) => [...prev, { ...EMPTY_ADD_ROW }])}
               >
                 <Plus className="h-4 w-4" />
                 إضافة صنف
               </Button>
             </div>
-            <Button type="submit" className="w-full gap-2" disabled={transferring}>
-              {transferring && <Loader2 className="h-4 w-4 animate-spin" />}
-              <ArrowLeftRight className="h-4 w-4" />
-              تحويل السبائك
+            <Button type="submit" className="w-full gap-2" disabled={adding}>
+              {adding && <Loader2 className="h-4 w-4 animate-spin" />}
+              <BadgePlus className="h-4 w-4" />
+              إضافة السبائك
             </Button>
           </form>
         )}
+
+        <div className="space-y-2">
+          <p className="text-sm font-medium">المخزون الحالي</p>
+          {!stock || stock.items.length === 0 ? (
+            <p className="py-4 text-center text-sm text-muted-foreground">لا توجد سبائك في المخزون</p>
+          ) : (
+            stock.items.map((it) => <BullionRow key={it.id} item={it} />)
+          )}
+        </div>
       </CardContent>
     </Card>
   )
@@ -334,11 +208,11 @@ function BullionRow({ item }: { item: BullionStockItem }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2">
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <span className="font-medium">{item.manufacturer}</span>
+        <span className="font-medium">{item.bullionTypeName ?? 'سبائك'}</span>
         <Badge variant="outline">{fmt3(item.weightPerBullion)} جم / سبيكة</Badge>
         <Badge variant="secondary">{item.count} عدد</Badge>
       </div>
-      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
         وزن خام {fmt3(item.totalWeight)} جم · محيّف {fmt3(item.refinedGrams)} جم
       </span>
     </div>
