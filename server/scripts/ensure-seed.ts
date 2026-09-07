@@ -13,12 +13,15 @@ async function main() {
     return;
   }
   console.log('🌱 لا يوجد أدمن — بدء بذر قاعدة البيانات...');
-  const r = spawnSync('npx', ['prisma', 'db', 'seed'], {
-    cwd: SERVER_DIR,
-    env: process.env,
-    stdio: 'inherit',
-    shell: process.platform === 'win32',
-  });
+  const r = spawnSync(
+    process.execPath,
+    [path.join(SERVER_DIR, 'node_modules', 'prisma', 'build', 'index.js'), 'db', 'seed'],
+    {
+      cwd: SERVER_DIR,
+      env: process.env,
+      stdio: 'inherit',
+    },
+  );
   if (r.status !== 0) {
     console.error('❌ فشل البذر');
     process.exit(r.status ?? 1);

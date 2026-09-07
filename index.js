@@ -1,47 +1,63 @@
-// نقطة الدخول لنشر Hostinger (يعمل عبر `node index.js` مباشرة)
-// يتولى بنفسه: التثبيت لو غابت التبعيات، البناء، الميجرشن، بذر الأدمن مرة واحدة، ثم تشغيل الخادم.
+// نقطة الدخول لنشر Hostinger — يعمل عبر `node index.js` مباشرة.
+// لا يعتمد على سكربتات npm أو npx (بيئة اللوحة قد تقتل subprocess النظام) —
+// كل الخطوات تنفَّذ عبر node نفسه بمسارات مطلقة.
 const { spawnSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = __dirname;
+const node = process.execPath;
+const serverDir = path.join(ROOT, 'server');
+const clientDir = path.join(ROOT, 'client');
+const tscServer = path.join(serverDir, 'node_modules', 'typescript', 'bin', 'tsc');
+const tscClient = path.join(clientDir, 'node_modules', 'typescript', 'bin', 'tsc');
+const viteBin = path.join(clientDir, 'node_modules', 'vite', 'bin', 'vite.js');
+const prismaBin = path.join(serverDir, 'node_modules', 'prisma', 'build', 'index.js');
+const tsxBin = path.join(serverDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+
 const log = (...args) => console.log('[boot]', ...args);
 
-function run(cmd, args, opts = {}) {
-  log('>', cmd, args.join(' '));
-  const r = spawnSync(cmd, args, {
-    cwd: opts.cwd || ROOT,
+function run(file, args, cwd, opts = {}) {
+  log('> node ' + path.basename(file) + ' ' + args.join(' '));
+  const r = spawnSync(node, [file, ...args], {
+    cwd,
     env: { ...process.env, ...(opts.env || {}) },
     stdio: 'inherit',
-    shell: process.platform === 'win32',
   });
+  if (r.error) {
+    console.error('[boot] تعذّر تشغيل العملية:', r.error.message);
+    process.exit(1);
+  }
   if (r.status !== 0) {
-    console.error(`[boot] فشل: ${cmd} ${args.join(' ')} (رمز ${r.status})`);
+    console.error(`[boot] فشل: ${path.basename(file)} ${args.join(' ')} (رمز ${r.status})`);
     process.exit(r.status ?? 1);
   }
 }
 
 const exists = (p) => fs.existsSync(path.join(ROOT, p));
 
-// 1) التبعيات — لو غابت node_modules أو أدوات البناء، نثبّتها (مع dev للبناء والبذر)
+// 1) التبعيات — إن غابت node_modules نجرّب التثبيت عبر npm مباشرة (فقط كخطة بديلة)
 if (!exists('server/node_modules') || !exists('client/node_modules')) {
-  run('npm', ['run', 'install:all']);
+  log('التبعيات غير موجودة — محاولة التثبيت...');
+  const r = spawnSync('npm', ['run', 'install:all'], { cwd: ROOT, stdio: 'inherit', env: process.env });
+  if (r.status !== 0) process.exit(r.status ?? 1);
 }
+
+// 2) البناء — يُنفَّذ فحسب إن لم تكن النواتج جاهزة (تُشحن الـ dist مبنية داخل الزيب)
 if (!exists('server/dist/index.js') || !exists('client/dist/index.html')) {
-  run('npm', ['run', 'build']);
+  log('البناء لم يكتمل — يبدأ بناء الخادم ثم الواجهة...');
+  run(tscServer, ['-p', path.join(serverDir, 'tsconfig.json')], ROOT);
+  run(tscClient, ['-b'], clientDir);
+  run(viteBin, ['build'], clientDir);
 }
 
-// 2) قاعدة البيانات — الجداول دائمًا (idempotent)، والبذر مرة واحدة فقط عند غياب الأدمن
-run('npm', ['run', 'db:deploy']);
-run('npm', ['run', 'db:ensure']);
+// 3) قاعدة البيانات — الجداول دائمًا (idempotent)، والبذر مرة واحدة فقط عند غياب الأدمن
+run(prismaBin, ['migrate', 'deploy'], serverDir);
+run(tsxBin, [path.join(serverDir, 'scripts', 'ensure-seed.ts')], serverDir);
 
-// 3) تشغيل الخادم (cwd=server كي يُحمَّل server/.env محليًا، ومتغيرات اللوحة تكسب في الإنتاج)
+// 4) تشغيل الخادم (cwd=server كي يُحمَّل server/.env محليًا، ومتغيرات اللوحة تكسب في الإنتاج)
 log('تشغيل الخادم...');
-const server = spawn(process.execPath, ['dist/index.js'], {
-  cwd: path.join(ROOT, 'server'),
-  env: process.env,
-  stdio: 'inherit',
-});
+const server = spawn(node, ['dist/index.js'], { cwd: serverDir, env: process.env, stdio: 'inherit' });
 server.on('exit', (code) => {
   console.error(`[boot] خرج الخادم (رمز ${code})`);
   process.exit(code ?? 1);
