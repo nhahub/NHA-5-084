@@ -581,6 +581,11 @@ async function seed(): Promise<void> {
 
 /** تهيئة قاعدة البيانات عند إقلاع الخادم — تدعم إعادة التشغيل */
 export async function initDb(): Promise<void> {
+  const wantReset = ['1', 'true', 'yes', 'on'].includes(String(process.env.RESET_SCHEMA ?? '').toLowerCase());
+  if (wantReset) {
+    console.warn('⚠️ RESET_SCHEMA=1 — سيتم حذف جميع الجداول وإعادة بنائها (كل بيانات قاعدة البيانات ستُفقد)');
+    await resetDb();
+  }
   await ensureSchema();
   const adminCount = await prisma.user.count({ where: { role: Role.ADMIN } });
   if (adminCount > 0) {
@@ -588,4 +593,18 @@ export async function initDb(): Promise<void> {
   } else {
     await seed();
   }
+}
+
+// يُحذف كل جداول التطبيق (حتى القديمة/المنفصلة مثل ابنة Prisma السابقة) ثم تُعاد بناؤها
+// عبر DDL أدناه — يُستخدم مرة واحدة بعد الرفع لإصلاح أي انحراف في أعمدة المخطط القديم.
+async function resetDb(): Promise<void> {
+  const tables = [...DDL.matchAll(/CREATE TABLE IF NOT EXISTS `?([A-Za-z0-9_]+)`?/g)].map((m) => m[1]);
+  if (tables.length === 0) throw new Error('resetDb: لم تُستخرج أسماء الجداول من DDL');
+  await runStatement('SET FOREIGN_KEY_CHECKS=0');
+  try {
+    await runStatement(`DROP TABLE IF EXISTS ${tables.join(', ')}`);
+  } finally {
+    await runStatement('SET FOREIGN_KEY_CHECKS=1');
+  }
+  console.log(`🧹 تم حذف الجداول (${tables.length}) — سيُعاد بناء المخطط النظيف`);
 }
