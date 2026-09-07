@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { Prisma, SaleStatus, SilverType } from '@prisma/client';
+import { Prisma, SaleStatus, SilverType } from '../../lib/prisma.js';
 import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { resilientTransaction } from '../../lib/prisma.js';
@@ -575,7 +575,7 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
     if (sale.status === 'RETURNED') throw new AppError(400, 'لا يمكن تعديل بيعة مرتجعة');
     const isReserved = sale.status === 'RESERVED';
 
-    const existing = new Map(sale.saleItems.map((it) => [it.id, it]));
+    const existing = new Map<any, any>(sale.saleItems.map((it) => [it.id, it]));
     const requested = body.items ?? [];
 
     let total = 0;

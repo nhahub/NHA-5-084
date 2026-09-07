@@ -1,6 +1,6 @@
 import { Server as SocketServer } from 'socket.io';
 import type { Server as HttpServer } from 'node:http';
-import type { Role } from '@prisma/client';
+import type { Role } from './prisma.js';
 import { verifyAccessToken } from './jwt.js';
 import { prisma } from './prisma.js';
 import { isAllowedOrigin } from '../config/origins.js';

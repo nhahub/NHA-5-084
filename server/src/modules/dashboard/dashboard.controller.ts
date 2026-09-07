@@ -1,5 +1,5 @@
 ﻿import type { Request, Response } from 'express';
-import { Prisma } from '@prisma/client';
+import { Prisma } from '../../lib/prisma.js';
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../lib/errors.js';
 import { rangeOf } from '../../lib/dateRange.js';
@@ -505,7 +505,7 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
     const cats = catIds.length
       ? await prisma.category.findMany({ where: { id: { in: catIds } }, select: { id: true, name: true } })
       : [];
-    const names = new Map(cats.map((c) => [c.id, c.name]));
+    const names = new Map<any, string>(cats.map((c) => [c.id, c.name]));
     return ls.map((l) =>
       l.categoryId != null
         ? { key: `c${l.categoryId}`, categoryId: l.categoryId, name: names.get(l.categoryId) ?? `قطعة #${l.categoryId}` }

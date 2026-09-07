@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { SaleStatus, SilverType } from '@prisma/client';
+import { SaleStatus, SilverType } from '../../lib/prisma.js';
 
 const bullionInput = z.object({
   bullionTypeId: z.number().int().positive('نوع السبيكة مطلوب'),

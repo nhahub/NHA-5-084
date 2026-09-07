@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ExpenseType } from '@prisma/client';
+import { ExpenseType } from '../../lib/prisma.js';
 
 // الواجهة ترسل category — نستقبلها ونتحقق منها
 export const createExpenseSchema = z.object({

@@ -3,11 +3,15 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { initSocket } from './lib/socket.js';
 import { prisma } from './lib/prisma.js';
+import { initDb } from './db/bootstrap.js';
 
 const app = createApp();
 const server = http.createServer(app);
 
 initSocket(server);
+
+// تهيئة قاعدة البيانات (الجداول + بذر أولي idempotent) قبل بدء الاستقبال
+await initDb();
 
 // تنظيف الجلسات المنتهية صلاحيتها عند بدء التشغيل (لا تُحذف إلا عند التدوير عادة)
 if (env.NODE_ENV === 'production') {

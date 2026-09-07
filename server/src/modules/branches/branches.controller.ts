@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { Prisma, MovementReason, SilverType } from '@prisma/client';
+import { Prisma, MovementReason, SilverType } from '../../lib/prisma.js';
 import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { emitToAdmins } from '../../lib/socket.js';

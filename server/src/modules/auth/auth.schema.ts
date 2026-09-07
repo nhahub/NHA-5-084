@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Role } from '@prisma/client';
+import { Role } from '../../lib/prisma.js';
 import { phoneSchema } from '../../lib/phone.js';
 
 const phone = phoneSchema;

@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
-import type { Role } from '@prisma/client';
+import type { Role } from './prisma.js';
 
 export interface AccessPayload {
   sub: string;

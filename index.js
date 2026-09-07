@@ -1,6 +1,7 @@
 // نقطة الدخول لنشر Hostinger — يعمل عبر `node index.js` مباشرة.
-// لا يعتمد على سكربتات npm أو npx (بيئة اللوحة قد تقتل subprocess النظام) —
-// كل الخطوات تنفَّذ عبر node نفسه بمسارات مطلقة.
+// لا يعتمد على سكربتات npm أو npx أو Prisma (بيئة اللوحة قد تقتل subprocess وتمنع
+// محركات Prisma الأصلية نهائيًا — EACCES). الجداول والبذر يتمان داخل عملية الخادم
+// نفسها عبر db/bootstrap.ts عند الإقلاع. هنا فقط: تثبيت بديل + بناء إن غابت dist + تشغيل.
 const { spawnSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -12,8 +13,6 @@ const clientDir = path.join(ROOT, 'client');
 const tscServer = path.join(serverDir, 'node_modules', 'typescript', 'bin', 'tsc');
 const tscClient = path.join(clientDir, 'node_modules', 'typescript', 'bin', 'tsc');
 const viteBin = path.join(clientDir, 'node_modules', 'vite', 'bin', 'vite.js');
-const prismaBin = path.join(serverDir, 'node_modules', 'prisma', 'build', 'index.js');
-const tsxBin = path.join(serverDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 
 const log = (...args) => console.log('[boot]', ...args);
 
@@ -51,11 +50,8 @@ if (!exists('server/dist/index.js') || !exists('client/dist/index.html')) {
   run(viteBin, ['build'], clientDir);
 }
 
-// 3) قاعدة البيانات — الجداول دائمًا (idempotent)، والبذر مرة واحدة فقط عند غياب الأدمن
-run(prismaBin, ['migrate', 'deploy'], serverDir);
-run(tsxBin, [path.join(serverDir, 'scripts', 'ensure-seed.ts')], serverDir);
-
-// 4) تشغيل الخادم (cwd=server كي يُحمَّل server/.env محليًا، ومتغيرات اللوحة تكسب في الإنتاج)
+// 3) تشغيل الخادم (cwd=server كي يُحمَّل server/.env محليًا، ومتغيرات اللوحة تكسب في الإنتاج)
+//    تهيئة الجداول والبذر تجري داخليًا (db/bootstrap.ts) — لا خطوات خارجية.
 log('تشغيل الخادم...');
 const server = spawn(node, ['dist/index.js'], { cwd: serverDir, env: process.env, stdio: 'inherit' });
 server.on('exit', (code) => {

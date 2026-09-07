@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import type { User } from '@prisma/client';
+import type { User } from '../../lib/prisma.js';
 import { randomUUID } from 'node:crypto';
 import { AppError } from '../../lib/errors.js';
 import { hashPassword, verifyPassword } from '../../lib/password.js';

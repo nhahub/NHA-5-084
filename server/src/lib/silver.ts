@@ -1,4 +1,4 @@
-import { Prisma, MovementReason, DocType, SilverType } from '@prisma/client';
+import { Prisma, MovementReason, DocType, SilverType } from './prisma.js';
 import { AppError } from '../lib/errors.js';
 
 type Tx = Prisma.TransactionClient;

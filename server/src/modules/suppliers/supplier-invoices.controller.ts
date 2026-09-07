@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { Prisma, SilverType } from '@prisma/client';
+import { Prisma, SilverType } from '../../lib/prisma.js';
 import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { resilientTransaction } from '../../lib/prisma.js';
@@ -329,7 +329,7 @@ export async function addInvoicePayments(req: Request, res: Response): Promise<v
       invoice.advances
         .filter((a) => a.method === method)
         .reduce((sum, a) => sum + a.amount.toNumber(), 0);
-    const termAmounts = new Map(invoice.terms.map((t) => [t.method, t.amount.toNumber()]));
+    const termAmounts = new Map<string, number>(invoice.terms.map((t) => [t.method, t.amount.toNumber()]));
 
     const soFar: Array<{ method: string; amount: number }> = [];
     for (const p of payments) {

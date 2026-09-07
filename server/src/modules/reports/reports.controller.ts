@@ -1,5 +1,5 @@
 ﻿import type { Request, Response } from 'express';
-import { Prisma, SilverType } from '@prisma/client';
+import { Prisma, SilverType } from '../../lib/prisma.js';
 import { prisma } from '../../lib/prisma.js';
 import { rangeOf } from '../../lib/dateRange.js';
 import { round2, round3 } from '../../lib/silver.js';

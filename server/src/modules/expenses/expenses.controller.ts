@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { Prisma } from '@prisma/client';
+import { Prisma } from '../../lib/prisma.js';
 import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { emitToBranch } from '../../lib/socket.js';
