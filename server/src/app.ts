@@ -5,6 +5,7 @@ import morgan from 'morgan';
 import rateLimit from 'express-rate-limit';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { env } from './config/env.js';
 import { isAllowedOrigin } from './config/origins.js';
 import { prisma } from './lib/prisma.js';
@@ -52,7 +53,10 @@ export function createApp() {
   // في الإنتاج: Express يقدّم الواجهة المبنية (client/dist) بدل الحاجة لخادم static منفصل.
   // يُفعَّل فقط عند تعريف CLIENT_DIST ووجود index.html — والأجزاء /api و /socket.io تبقى للـ API.
   if (env.CLIENT_DIST) {
-    const dist = path.resolve(env.CLIENT_DIST);
+    // المسار يُحسب نسبيًا من مجلد server/ (وليس من CWD) لضمان الصحة مهما كان مجلد العمل
+    const here = path.dirname(fileURLToPath(import.meta.url)); // …/server/dist أثناء التشغيل
+    const serverRoot = path.resolve(here, '..'); // …/server
+    const dist = path.isAbsolute(env.CLIENT_DIST) ? env.CLIENT_DIST : path.resolve(serverRoot, env.CLIENT_DIST);
     const indexHtml = path.join(dist, 'index.html');
     if (fs.existsSync(indexHtml)) {
       app.use(express.static(dist));
