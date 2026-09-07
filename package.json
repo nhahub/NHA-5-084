@@ -9,10 +9,8 @@
   "scripts": {
     "install:all": "npm --prefix server ci && npm --prefix client ci",
     "build": "npm --prefix server run build && npm --prefix client run build",
-    "postinstall": "npm --prefix server run db:generate",
-    "start": "npm --prefix server run start",
     "db:deploy": "npm --prefix server run db:deploy",
     "db:seed": "npm --prefix server run db:seed",
-    "setup:db": "npm run db:deploy && npm run db:seed"
+    "start": "npm run db:deploy && npm run db:seed && npm --prefix server run start"
   }
 }
