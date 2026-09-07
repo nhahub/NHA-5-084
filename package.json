@@ -3,14 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "description": "Silver POS — server (Express/Prisma/MySQL/Socket.IO) + client (Vite/React) in one deploy",
+  "main": "index.js",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "install:all": "npm --prefix server ci && npm --prefix client ci",
+    "install:all": "npm --prefix server ci --include=dev && npm --prefix client ci --include=dev",
+    "postinstall": "npm run install:all",
     "build": "npm --prefix server run build && npm --prefix client run build",
     "db:deploy": "npm --prefix server run db:deploy",
+    "db:ensure": "npm --prefix server run db:ensure",
     "db:seed": "npm --prefix server run db:seed",
-    "start": "npm run db:deploy && npm run db:seed && npm --prefix server run start"
+    "start": "node index.js"
   }
 }

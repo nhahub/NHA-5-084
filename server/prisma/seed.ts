@@ -144,11 +144,11 @@ async function main() {
   }
   console.log(`  suppliers: ${suppliersSeed.length}`);
 
-  // Admin user
+  // Admin user — لا تُحدَّث كلمة المرور إن كان الأدمن موجودًا، حتى لا يُعاد تعيينها عند إعادة البذر
   const passwordHash = await bcrypt.hash(adminPassword, 12);
   await prisma.user.upsert({
     where: { phone: adminPhone },
-    update: { passwordHash, name: 'مدير النظام', role: Role.ADMIN, branchId: mainBranchId },
+    update: { name: 'مدير النظام', role: Role.ADMIN, branchId: mainBranchId },
     create: { phone: adminPhone, passwordHash, name: 'مدير النظام', role: Role.ADMIN, branchId: mainBranchId },
   });
   // في الإنتاج لا تُطبع كلمة المرور إطلاقًا
