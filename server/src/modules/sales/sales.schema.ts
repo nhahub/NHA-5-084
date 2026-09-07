@@ -18,8 +18,8 @@ export const createSaleSchema = z
           quantity: z.number().int().positive(),
           /** العيار كما أُدخل — عند وجوده يُحسب المحيَّف = الخام × عيار ÷ 925 */
           carat: z.number().min(100).max(999).optional().nullable(),
-          /** الوزن الخام للسطر (قبل التحييف) — إلزامي للأصناف الموزونة */
-          weightGrams: z.number().positive().optional().nullable(),
+          /** الوزن الخام للسطر (قبل التحييف) — إلزامي للأصناف الموزونة، صفر لأعمال الورشة */
+          weightGrams: z.number().min(0).optional().nullable(),
           unitPrice: z.number().positive(),
           workshopShare: z.number().min(0).optional().nullable(),
           /** بيانات السبائك — إلزامي عندما itemType=BULLION */
@@ -31,16 +31,23 @@ export const createSaleSchema = z
       .array(
         z.object({
           paymentMethod: z.enum(['CASH', 'CARD', 'WALLET', 'TRANSFER']),
-          amount: z.number().positive(),
+          amount: z.number().min(0),
         }),
       )
-      .min(1, 'يجب تحديد طريقة دفع واحدة على الأقل'),
+      .default([]),
     note: z.string().max(255).optional().nullable(),
     customerName: z.string().max(100).optional().nullable(),
     customerPhone: z.string().max(30).optional().nullable(),
     reservationNote: z.string().max(255).optional().nullable(),
   })
   .superRefine((v, ctx) => {
+    if (v.status === 'COMPLETED' && v.payments.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['payments'],
+        message: 'يجب تحديد طريقة دفع واحدة على الأقل',
+      });
+    }
     for (const [i, it] of v.items.entries()) {
       const isBullion = it.itemType === SilverType.BULLION;
       if (isBullion && !it.bullion) {

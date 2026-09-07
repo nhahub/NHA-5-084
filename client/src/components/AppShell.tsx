@@ -237,9 +237,9 @@ export default function AppShell() {
         <main className="flex-1 px-4 py-5 sm:px-6 sm:py-6">
           <motion.div
             key={location.pathname}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ type: 'tween', duration: 0.2, ease: 'easeOut' }}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.15, ease: 'easeOut' }}
           >
             <Outlet />
           </motion.div>

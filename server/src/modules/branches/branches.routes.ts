@@ -4,6 +4,7 @@ import { validate } from '../../middleware/validate.js';
 import { asyncHandler } from '../../lib/asyncHandler.js';
 import {
   createBranchSchema,
+  paramBullionIdSchema,
   paramIdSchema,
   silverStockParamsSchema,
   updateBranchSchema,
@@ -13,6 +14,7 @@ import {
   createBranch,
   createBullion,
   deleteBranch,
+  deleteBranchBullion,
   getBranch,
   listBranches,
   listBullions,
@@ -34,6 +36,7 @@ router.get('/:id/silver-stocks', requireBranchAccess('id'), validate(paramIdSche
 router.get('/:id/bullions', requireBranchAccess('id'), validate(paramIdSchema, 'params'), asyncHandler(listBullions));
 router.post('/:id/bullions', requireAdmin, validate(paramIdSchema, 'params'), asyncHandler(createBullion));
 router.post('/:id/bullions/transfer', requireAdmin, validate(paramIdSchema, 'params'), asyncHandler(transferBullions));
+router.delete('/:id/bullions/:bullionId', requireAdmin, validate(paramBullionIdSchema, 'params'), asyncHandler(deleteBranchBullion));
 router.patch(
   '/:id/silver-stocks/:type',
   requireAdmin,

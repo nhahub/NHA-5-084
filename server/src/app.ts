@@ -3,8 +3,11 @@ import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import rateLimit from 'express-rate-limit';
+import fs from 'node:fs';
+import path from 'node:path';
 import { env } from './config/env.js';
 import { isAllowedOrigin } from './config/origins.js';
+import { prisma } from './lib/prisma.js';
 import routes from './routes.js';
 import { errorHandler, notFound } from './middleware/error.js';
 
@@ -13,8 +16,8 @@ import { errorHandler, notFound } from './middleware/error.js';
 // this (different path) so live updates are unaffected.
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  // الإنتاج 600/IP؛ التطوير أعلى بكثير لأن الاختبارات الآلية تضرب المئات خلال دقائق
-  limit: env.NODE_ENV === 'production' ? 600 : 5000,
+  // الإنتاج 600/IP افتراضيًا؛ RATE_LIMIT_MAX يتجاوز ذلك عند الحاجة (اختبارات تحميل أو نشر مكثف)
+  limit: env.RATE_LIMIT_MAX ?? (env.NODE_ENV === 'production' ? 600 : 5000),
   standardHeaders: 'draft-7',
   legacyHeaders: false,
   message: { message: 'عدد كبير من المحاولات — حاول لاحقًا' },
@@ -34,7 +37,31 @@ export function createApp() {
   app.use(express.json({ limit: '1mb' }));
   app.use(morgan(env.NODE_ENV === 'production' ? 'combined' : 'dev'));
 
+  // Health خارج حدود المعدل — لا يقف عند تردد مسح المراقبة
+  app.get('/health', async (_req, res) => {
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      res.json({ status: 'ok', db: 'up', time: new Date().toISOString() });
+    } catch {
+      res.status(503).json({ status: 'error', db: 'down', time: new Date().toISOString() });
+    }
+  });
+
   app.use('/api', apiLimiter, routes);
+
+  // في الإنتاج: Express يقدّم الواجهة المبنية (client/dist) بدل الحاجة لخادم static منفصل.
+  // يُفعَّل فقط عند تعريف CLIENT_DIST ووجود index.html — والأجزاء /api و /socket.io تبقى للـ API.
+  if (env.CLIENT_DIST) {
+    const dist = path.resolve(env.CLIENT_DIST);
+    const indexHtml = path.join(dist, 'index.html');
+    if (fs.existsSync(indexHtml)) {
+      app.use(express.static(dist));
+      app.get(/^\/(?!api|socket\.io).*/, (_req, res) => res.sendFile(indexHtml));
+    } else {
+      console.warn(`⚠️ CLIENT_DIST مضمون لكن ${indexHtml} غير موجود — تجاهل خدمة الواجهة`);
+    }
+  }
+
   app.use(notFound);
   app.use(errorHandler);
 

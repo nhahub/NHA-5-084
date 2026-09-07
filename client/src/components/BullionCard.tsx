@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { BadgePlus, Coins, Loader2, Plus, X } from 'lucide-react'
+import { BadgePlus, Coins, Loader2, Plus, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { getSocket } from '@/lib/socket'
@@ -25,9 +25,10 @@ interface AddRow {
   bullionTypeId: string
   weight: string
   count: string
+  costPerGram: string
 }
 
-const EMPTY_ADD_ROW: AddRow = { bullionTypeId: '', weight: '', count: '' }
+const EMPTY_ADD_ROW: AddRow = { bullionTypeId: '', weight: '', count: '', costPerGram: '' }
 
 export default function BullionCard({
   branchId,
@@ -42,12 +43,20 @@ export default function BullionCard({
   const [loading, setLoading] = useState(true)
   const [addRows, setAddRows] = useState<AddRow[]>([{ ...EMPTY_ADD_ROW }])
   const [adding, setAdding] = useState(false)
+  const [deletingId, setDeletingId] = useState<number | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await api.get<BullionStock>(`/branches/${branchId}/bullions`)
-      setStock(res)
+      const res = await api.get<{ items: BullionStockItem[] }>(
+        `/branches/${branchId}/bullions`,
+      )
+      const totalWeight = res.items.reduce(
+        (a, s) => a + s.count * s.weightPerBullion,
+        0,
+      )
+      const totalRefined = res.items.reduce((a, s) => a + s.refinedGrams, 0)
+      setStock({ items: res.items, totalWeight, totalRefined })
     } catch {
       /* ignore */
     } finally {
@@ -82,10 +91,15 @@ export default function BullionCard({
         bullionTypeId: Number(r.bullionTypeId),
         weightPerBullion: Number(r.weight),
         count: Number(r.count),
+        costPerGram: Number(r.costPerGram),
       }))
       .filter((r) => r.bullionTypeId > 0 && r.weightPerBullion > 0 && r.count > 0)
     if (items.length === 0) {
       toast.error('اختر نوع السبيكة ووزنها وعددها')
+      return
+    }
+    if (items.some((r) => !(r.costPerGram > 0))) {
+      toast.error('أدخل سعر شراء الجرام لكل صنف')
       return
     }
     setAdding(true)
@@ -98,6 +112,19 @@ export default function BullionCard({
       toast.error(err instanceof Error ? err.message : 'تعذرت الإضافة')
     } finally {
       setAdding(false)
+    }
+  }
+
+  async function handleDelete(id: number) {
+    setDeletingId(id)
+    try {
+      await api.delete(`/branches/${branchId}/bullions/${id}`)
+      toast.success('تم حذف الصف من رصيد السبائك')
+      load()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'تعذر الحذف')
+    } finally {
+      setDeletingId(null)
     }
   }
 
@@ -115,6 +142,12 @@ export default function BullionCard({
             {stock ? `${fmt3(stock.totalRefined)} جم محيّف` : ''}
           </Badge>
         </CardTitle>
+        {stock && (
+          <p className="text-xs text-muted-foreground">
+            إجمالي المخزون خام {fmt3(stock.totalWeight)} جم · {stock.items.length}{' '}
+            مجموعة
+          </p>
+        )}
       </CardHeader>
       <CardContent className="space-y-4">
         {isAdmin && (
@@ -162,6 +195,18 @@ export default function BullionCard({
                       placeholder="5"
                     />
                   </div>
+                  <div className="min-w-[7rem] flex-1 space-y-1">
+                    <Label>سعر شراء الجرام</Label>
+                    <Input
+                      dir="ltr"
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={r.costPerGram}
+                      onChange={(e) => setAddRow(i, { costPerGram: e.target.value })}
+                      placeholder="30.00"
+                    />
+                  </div>
                   <Button
                     type="button"
                     variant="ghost"
@@ -196,7 +241,15 @@ export default function BullionCard({
           {!stock || stock.items.length === 0 ? (
             <p className="py-4 text-center text-sm text-muted-foreground">لا توجد سبائك في المخزون</p>
           ) : (
-            stock.items.map((it) => <BullionRow key={it.id} item={it} />)
+            stock.items.map((it) => (
+              <BullionRow
+                key={it.id}
+                item={it}
+                canDelete={isAdmin}
+                deleting={deletingId === it.id}
+                onDelete={handleDelete}
+              />
+            ))
           )}
         </div>
       </CardContent>
@@ -204,17 +257,52 @@ export default function BullionCard({
   )
 }
 
-function BullionRow({ item }: { item: BullionStockItem }) {
+function BullionRow({
+  item,
+  canDelete,
+  deleting,
+  onDelete,
+}: {
+  item: BullionStockItem
+  canDelete: boolean
+  deleting: boolean
+  onDelete: (id: number) => void
+}) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2">
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <span className="font-medium">{item.bullionTypeName ?? 'سبائك'}</span>
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-muted/20 px-3.5 py-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="font-semibold">{item.bullionTypeName ?? 'سبائك'}</span>
         <Badge variant="outline">{fmt3(item.weightPerBullion)} جم / سبيكة</Badge>
         <Badge variant="secondary">{item.count} عدد</Badge>
+        {item.bullionTypeId === null && (
+          <span className="text-[11px] text-destructive">
+            نوع محذوف — لا يُباع
+          </span>
+        )}
       </div>
-      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-        وزن خام {fmt3(item.totalWeight)} جم · محيّف {fmt3(item.refinedGrams)} جم
-      </span>
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
+        <span>خام {fmt3(item.totalWeight)} جم</span>
+        <span>
+          محيّف <b className="text-primary">{fmt3(item.refinedGrams)} جم</b>
+        </span>
+        {canDelete && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7"
+            disabled={deleting}
+            title="حذف الصف من الرصيد"
+            onClick={() => onDelete(item.id)}
+          >
+            {deleting ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Trash2 className="h-4 w-4 text-destructive" />
+            )}
+          </Button>
+        )}
+      </div>
     </div>
   )
 }

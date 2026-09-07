@@ -1,8 +1,10 @@
 import type { Request, Response } from 'express';
+import type { Prisma } from '@prisma/client';
 import { AppError } from '../../lib/errors.js';
 import { hashPassword } from '../../lib/password.js';
 import { prisma } from '../../lib/prisma.js';
 import { emitToAdmins } from '../../lib/socket.js';
+import { audit } from '../../lib/audit.js';
 import { serializeUser } from '../auth/auth.controller.js';
 
 export async function listUsers(req: Request, res: Response): Promise<void> {
@@ -89,10 +91,31 @@ export async function updateUser(req: Request, res: Response): Promise<void> {
       ...(branchId !== undefined ? { branchId } : {}),
       ...(isActive !== undefined ? { isActive } : {}),
       ...(password !== undefined ? { passwordHash: await hashPassword(password) } : {}),
+      // إبطال الجلسات الحالية: تغيير الدور/التعطيل/كلمة المرور يلغي التوكنات الصادرة سابقًا
+      ...(role !== undefined || isActive !== undefined || password !== undefined
+        ? { tokenVersion: { increment: 1 } }
+        : {}),
     },
   });
 
   emitToAdmins('user:updated', await serializeUser(user));
+
+  const changed: Record<string, unknown> = {};
+  for (const k of ['name', 'phone', 'role', 'branchId', 'isActive'] as const) {
+    if (req.body[k] !== undefined) changed[k] = req.body[k];
+  }
+  if (password !== undefined) changed.password = true;
+
+  await audit({
+    actorId: req.user!.id,
+    actorName: req.user!.name,
+    action: 'USER_UPDATE',
+    entity: 'USER',
+    entityId: id,
+    detail: { changed } as Prisma.InputJsonValue,
+    ip: req.ip,
+  });
+
   res.json({ user: await serializeUser(user) });
 }
 
@@ -101,10 +124,34 @@ export async function deleteUser(req: Request, res: Response): Promise<void> {
 
   if (id === req.user!.id) throw new AppError(400, 'لا يمكن حذف حسابك الحالي');
 
-  const existing = await prisma.user.findUnique({ where: { id } });
-  if (!existing) throw new AppError(404, 'المستخدم غير موجود');
+  // الفحص والحذف داخل معاملة واحدة بقفل الصف — يمنع فقدان مبيعة تُنشأ لحظيًا
+  // (INSERT على sales يشارك في قراءة قفل FK لصف user فتُؤجل حتى انتهاء المعاملة)
+  const deleted = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${id} FOR UPDATE`;
+    const existing = await tx.user.findUnique({ where: { id } });
+    if (!existing) throw new AppError(404, 'المستخدم غير موجود');
 
-  await prisma.user.delete({ where: { id } });
+    // حارس: حذف المستخدم يمسح مبيعاته نهائيًا عبر CASCADE — منعًا لفقدان التاريخ المالي
+    const salesCount = await tx.sale.count({ where: { cashierId: id } });
+    if (salesCount > 0) {
+      throw new AppError(400, `لا يمكن حذف مستخدم لديه ${salesCount} مبيعة — عطّل الحساب بدلًا من حذفه`);
+    }
+
+    await tx.user.delete({ where: { id } });
+    return existing;
+  });
+
   emitToAdmins('user:deleted', { id });
+
+  await audit({
+    actorId: req.user!.id,
+    actorName: req.user!.name,
+    action: 'USER_DELETE',
+    entity: 'USER',
+    entityId: id,
+    detail: { name: deleted.name, phone: deleted.phone, role: deleted.role },
+    ip: req.ip,
+  });
+
   res.json({ message: 'تم حذف المستخدم' });
 }

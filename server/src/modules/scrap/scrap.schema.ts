@@ -15,11 +15,12 @@ export const createScrapPurchaseSchema = z.object({
     .array(
       z.object({
         paymentMethod: z.enum(['CASH', 'CARD', 'WALLET', 'TRANSFER']),
-        amount: z.number().positive(),
+        amount: z.number().min(0),
       }),
     )
     .min(1, 'يجب تحديد طريقة دفع للعميل'),
-  note: z.string().max(255).optional().nullable(),
+    total: z.number().min(0).optional(),
+note: z.string().max(255).optional().nullable(),
 });
 
 export const createScrapDeliverySchema = z.object({
@@ -30,7 +31,7 @@ export const createScrapDeliverySchema = z.object({
     .array(
       z.object({
         paymentMethod: z.enum(['CASH', 'CARD', 'WALLET', 'TRANSFER']),
-        amount: z.number().positive(),
+        amount: z.number().min(0),
       }),
     )
     .min(1, 'يجب تحديد طريقة استلام المبلغ'),

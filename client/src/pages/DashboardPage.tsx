@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import {
@@ -25,11 +25,11 @@ import {
   Wallet,
 } from 'lucide-react'
 import { api } from '@/lib/api'
+import { EVENTS } from '@/lib/events'
 import { useBranches } from '@/lib/useBranches'
 import { getSocket } from '@/lib/socket'
 import type {
   DashboardActivity,
-  DashboardBranchRow,
   DashboardSummary,
   DashboardSupplier,
   DashboardTopItem,
@@ -37,10 +37,23 @@ import type {
 } from '@/lib/types'
 import { EASE_OUT, FadeIn, Stagger, StaggerItem } from '@/components/motion'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+
 import { Skeleton } from '@/components/ui/skeleton'
 
-const fmt = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 })
-const fmtG = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 3 })
+const fmt = (n: number | null | undefined) => (n == null ? '0' : n.toLocaleString('en-US', { maximumFractionDigits: 2 }))
+const fmtG = (n: number | null | undefined) => (n == null ? '0' : n.toLocaleString('en-US', { maximumFractionDigits: 3 }))
+
+function relTime(iso: string): string {
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000)
+  if (s < 60) return 'الآن'
+  if (s < 3600) return `قبل ${Math.round(s / 60)} د`
+  if (s < 86400) return `قبل ${Math.round(s / 3600)} س`
+  return new Date(iso).toLocaleString('ar-EG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+}
+
+function fmtClock(t: number): string {
+  return new Date(t).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
 
 type PeriodKey = 'today' | '7d' | '30d' | 'month' | 'all'
 const PERIODS: { key: PeriodKey; label: string }[] = [
@@ -78,12 +91,16 @@ const ACTIVITY_META: Record<
   SALE: { label: 'بيعة', icon: ShoppingBag, cls: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' },
   RESERVATION: { label: 'حجز', icon: Package, cls: 'bg-sky-500/15 text-sky-600 dark:text-sky-400' },
   DELIVERY: { label: 'تسليم كسر', icon: Send, cls: 'bg-primary/15 text-primary' },
+  SCRAP_IN: { label: 'شراء كسر', icon: Coins, cls: 'bg-amber-500/15 text-amber-600 dark:text-amber-400' },
   PURCHASE: { label: 'شراء كسر', icon: Coins, cls: 'bg-amber-500/15 text-amber-600 dark:text-amber-400' },
+  RETURN: { label: 'مرتجع', icon: Package, cls: 'bg-sky-500/15 text-sky-600 dark:text-sky-400' },
   EXPENSE: { label: 'مصروف', icon: Wallet, cls: 'bg-red-500/15 text-red-600 dark:text-red-400' },
   SUPPLIER_INVOICE: { label: 'فاتورة مورد', icon: FileText, cls: 'bg-purple-500/15 text-purple-600 dark:text-purple-400' },
   SUPPLIER_PAYMENT: { label: 'دفعة مورد', icon: CreditCard, cls: 'bg-teal-500/15 text-teal-600 dark:text-teal-400' },
   MANUAL_SILVER: { label: 'فضة', icon: Scale, cls: 'bg-slate-500/15 text-slate-600 dark:text-slate-400' },
 }
+
+const FALLBACK_ACTIVITY_META = { label: 'عملية', icon: Info, cls: 'bg-muted text-muted-foreground' }
 
 const INSIGHT_META: Record<
   DashboardSummary['insights'][number]['type'],
@@ -104,6 +121,7 @@ function KpiCard({
   iconCls,
   valueCls = '',
   delay = 0,
+  tone = 'default',
 }: {
   label: string
   value: string
@@ -113,26 +131,44 @@ function KpiCard({
   iconCls: string
   valueCls?: string
   delay?: number
+  tone?: 'default' | 'danger'
 }) {
+  const loss = tone === 'danger'
   return (
     <motion.div
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.3, ease: EASE_OUT, delay }}
     >
-      <Card className="h-full">
+      <Card
+        className={
+          loss
+            ? 'h-full bg-gradient-to-bl from-red-500 via-red-600 to-red-800 text-white ring-white/20'
+            : 'h-full'
+        }
+      >
         <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-          <CardTitle className="text-xs font-medium text-muted-foreground">{label}</CardTitle>
+          <CardTitle className={`text-xs font-medium ${loss ? 'text-white/85' : 'text-muted-foreground'}`}>
+            {label}
+          </CardTitle>
           <span className={`flex h-8 w-8 items-center justify-center rounded-lg ${iconCls}`}>
             <Icon className="h-4 w-4" />
           </span>
         </CardHeader>
         <CardContent>
           <p className={`text-2xl font-bold tabular-nums ${valueCls}`} dir="ltr">
-            {value}
-            <span className="ms-1 text-xs font-normal text-muted-foreground">{suffix}</span>
+            <span className="tabular-nums" style={{ unicodeBidi: 'isolate' }}>
+              {value}
+            </span>
+            <span className={`ms-1 text-xs font-normal ${loss ? 'text-white/80' : 'text-muted-foreground'}`}>
+              {suffix}
+            </span>
           </p>
-          {sub && <p className="mt-1 text-xs text-muted-foreground">{sub}</p>}
+          {sub && (
+            <p className={`mt-1 text-xs ${loss ? 'text-white/85' : 'text-muted-foreground'}`} dir="auto">
+              {sub}
+            </p>
+          )}
         </CardContent>
       </Card>
     </motion.div>
@@ -188,109 +224,6 @@ function HBar({
   )
 }
 
-const SILVER_SEGMENTS = [
-  { key: 'men', label: 'رجالي', color: '#0EA5E9' },
-  { key: 'women', label: 'حريمي', color: '#EC4899' },
-  { key: 'kasr', label: 'كسر', color: '#F59E0B' },
-  { key: 'bullion', label: 'سبائك', color: '#8B5CF6' },
-] as const
-
-function DonutChart({
-  segments,
-  size = 150,
-  thickness = 22,
-  centerTop,
-  centerBottom,
-}: {
-  segments: { label: string; value: number; color: string }[]
-  size?: number
-  thickness?: number
-  centerTop?: string
-  centerBottom?: string
-}) {
-  const total = segments.reduce((a, s) => a + s.value, 0)
-  const r = (size - thickness) / 2
-  const C = 2 * Math.PI * r
-  let acc = 0
-  return (
-    <div className="relative shrink-0" style={{ width: size, height: size }}>
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90">
-        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--color-muted)" strokeWidth={thickness} />
-        {total > 0 &&
-          segments.map((s) => {
-            const len = (s.value / total) * C
-            const el = (
-              <circle
-                key={s.label}
-                cx={size / 2}
-                cy={size / 2}
-                r={r}
-                fill="none"
-                stroke={s.color}
-                strokeWidth={thickness}
-                strokeDasharray={`${len} ${C - len}`}
-                strokeDashoffset={-acc}
-              />
-            )
-            acc += len
-            return (
-              <motion.g key={s.label} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.5, ease: EASE_OUT }}>
-                {el}
-              </motion.g>
-            )
-          })}
-      </svg>
-      {total > 0 && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-          {centerTop && (
-            <span className="text-xl font-bold tabular-nums" dir="ltr">
-              {centerTop}
-            </span>
-          )}
-          {centerBottom && <span className="text-[11px] text-muted-foreground">{centerBottom}</span>}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function BranchSilverPie({ row, delay = 0 }: { row: DashboardBranchRow; delay?: number }) {
-  const segs = SILVER_SEGMENTS.map((s) => ({ label: s.label, value: row.silver[s.key], color: s.color }))
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.3, ease: EASE_OUT, delay }}
-      className="flex items-center gap-4 rounded-xl border bg-card p-4"
-    >
-      <DonutChart
-        segments={segs}
-        centerTop={fmtG(row.silver.total)}
-        centerBottom={row.silver.total > 0 ? 'جم' : 'بدون مخزون'}
-      />
-      <div className="min-w-0 flex-1 space-y-1.5">
-        <Link
-          to={`/branches/${row.id}/silver`}
-          className="block truncate text-sm font-semibold text-primary hover:underline"
-        >
-          {row.name}
-        </Link>
-        {segs.map((s) => (
-          <div key={s.label} className="flex items-center justify-between gap-2 text-xs">
-            <span className="flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: s.color }} />
-              {s.label}
-            </span>
-            <b dir="ltr" className="tabular-nums text-muted-foreground">
-              {fmtG(s.value)} جم
-            </b>
-          </div>
-        ))}
-      </div>
-    </motion.div>
-  )
-}
-
 function smoothPath(pts: { x: number; y: number }[]): string {
   if (pts.length < 2) return pts[0] ? `M ${pts[0].x} ${pts[0].y}` : ''
   let d = `M ${pts[0].x} ${pts[0].y}`
@@ -317,13 +250,25 @@ function fmtTrendLabel(label: string): string {
 
 function LineChart({ points, color = '#723EC3', height = 250 }: { points: SalesTrendPoint[]; color?: string; height?: number }) {
   const [hover, setHover] = useState<number | null>(null)
-  const W = 620
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const [w, setW] = useState(620)
   const H = height
-  const padX = 12
+  const padX = 30
   const padY = 26
+
+  useLayoutEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const update = () => setW(Math.max(320, el.clientWidth || 620))
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
   const max = Math.max(...points.map((p) => p.value), 0) * 1.12 || 1
   const n = points.length
-  const x = (i: number) => padX + (i / Math.max(n - 1, 1)) * (W - padX * 2)
+  const x = (i: number) => padX + (i / Math.max(n - 1, 1)) * (w - padX * 2)
   const y = (v: number) => H - padY - (v / max) * (H - padY * 2)
   const pts = points.map((p, i) => ({ x: x(i), y: y(p.value) }))
   const line = smoothPath(pts)
@@ -334,16 +279,16 @@ function LineChart({ points, color = '#723EC3', height = 250 }: { points: SalesT
 
   const handleMove = (e: React.MouseEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect()
-    const px = ((e.clientX - rect.left) / rect.width) * W
-    const idx = Math.round(((px - padX) / (W - padX * 2)) * (n - 1))
+    const px = e.clientX - rect.left
+    const idx = Math.round(((px - padX) / (w - padX * 2)) * (n - 1))
     setHover(Math.max(0, Math.min(n - 1, idx)))
   }
 
   return (
-    <div className="relative">
+    <div ref={wrapRef} className="relative">
       <svg
-        viewBox={`0 0 ${W} ${H}`}
-        className="w-full cursor-crosshair"
+        viewBox={`0 0 ${w} ${H}`}
+        className="block w-full cursor-crosshair"
         style={{ height }}
         onMouseMove={handleMove}
         onMouseLeave={() => setHover(null)}
@@ -356,8 +301,8 @@ function LineChart({ points, color = '#723EC3', height = 250 }: { points: SalesT
         </defs>
         {gridY.map((gy, i) => (
           <g key={i}>
-            <line x1={padX} y1={gy} x2={W - padX} y2={gy} stroke="var(--color-border)" strokeWidth="1" strokeDasharray="3 4" />
-            <text x={W - padX} y={gy - 4} textAnchor="end" className="fill-muted-foreground" fontSize="10">
+            <line x1={padX} y1={gy} x2={w - padX} y2={gy} stroke="var(--color-border)" strokeWidth="1" strokeDasharray="3 4" />
+            <text x={w - padX} y={gy - 4} textAnchor="end" className="fill-muted-foreground" fontSize="10">
               {fmt(max * (1 - i / 4))}
             </text>
           </g>
@@ -376,7 +321,7 @@ function LineChart({ points, color = '#723EC3', height = 250 }: { points: SalesT
           />
         )}
         {tickIdx.map((ti) => (
-          <text key={ti} x={x(ti)} y={H - 6} textAnchor="middle" className="fill-muted-foreground" fontSize="10">
+          <text key={ti} x={x(ti)} y={H - 6} textAnchor={ti === 0 ? 'start' : ti === n - 1 ? 'end' : 'middle'} className="fill-muted-foreground" fontSize="10">
             {fmtTrendLabel(points[ti].label)}
           </text>
         ))}
@@ -390,7 +335,7 @@ function LineChart({ points, color = '#723EC3', height = 250 }: { points: SalesT
       {hv && hover != null && (
         <div
           className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-full rounded-lg border bg-popover px-2.5 py-1.5 text-xs shadow-md"
-          style={{ left: `${Math.max(8, Math.min(92, (pts[hover].x / W) * 100))}%`, top: `${Math.max(8, (pts[hover].y / H) * 100)}%` }}
+          style={{ left: `${Math.max(8, Math.min(92, (pts[hover].x / w) * 100))}%`, top: `${Math.max(8, (pts[hover].y / H) * 100)}%` }}
         >
           <p className="font-medium">{fmtTrendLabel(hv.label)}</p>
           <p className="tabular-nums text-muted-foreground" dir="ltr">
@@ -422,7 +367,7 @@ function TopItemRow({ rank, item, delay = 0 }: { rank: number; item: DashboardTo
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-medium">{item.name}</p>
         <p className="text-[11px] text-muted-foreground">
-          {item.type === 'WORKSHOP' ? 'خدمة' : 'قطعة'} · {item.count} عملية
+          {item.count} عملية
           {item.grams > 0 ? ` · ${fmtG(item.grams)} جم` : ''}
         </p>
       </div>
@@ -431,15 +376,15 @@ function TopItemRow({ rank, item, delay = 0 }: { rank: number; item: DashboardTo
           {fmt(item.profit)}
         </p>
         <p className="text-[11px] text-muted-foreground" dir="ltr">
-          {fmt(item.sales)} ج.م
+          {fmt(item.revenue)} ج.م
         </p>
       </div>
     </motion.div>
   )
 }
 
-function ActivityRow({ act, delay = 0 }: { act: DashboardActivity; delay?: number }) {
-  const meta = ACTIVITY_META[act.kind]
+function ActivityRow({ act, delay = 0, live = false }: { act: DashboardActivity; delay?: number; live?: boolean }) {
+  const meta = ACTIVITY_META[act.kind] ?? FALLBACK_ACTIVITY_META
   const Icon = meta.icon
   const positive = (act.money ?? 0) >= 0
   return (
@@ -458,7 +403,7 @@ function ActivityRow({ act, delay = 0 }: { act: DashboardActivity; delay?: numbe
           {act.branch ? <span className="text-muted-foreground"> — {act.branch}</span> : null}
         </p>
         <p className="truncate text-[11px] text-muted-foreground">
-          {fmtDate(act.time)}
+          {live ? relTime(act.time) : fmtDate(act.time)}
           {act.user ? ` · ${act.user}` : ''}
         </p>
       </div>
@@ -577,10 +522,17 @@ export default function DashboardPage() {
   const [period, setPeriod] = useState<PeriodKey>('30d')
   const [data, setData] = useState<DashboardSummary | null>(null)
   const [loading, setLoading] = useState(true)
-  const [silverBranch, setSilverBranch] = useState<'all' | number>('all')
   const [trend, setTrend] = useState<SalesTrendPoint[]>([])
   const [trendGran, setTrendGran] = useState<'year' | 'month' | 'day'>('month')
   const [trendLoading, setTrendLoading] = useState(true)
+  const [connected, setConnected] = useState(false)
+  const [lastUpdate, setLastUpdate] = useState<number>(Date.now())
+  const [, setTick] = useState(0)
+
+  useEffect(() => {
+    const t = window.setInterval(() => setTick((v) => v + 1), 30000)
+    return () => window.clearInterval(t)
+  }, [])
 
   const query = useMemo(() => {
     const params = new URLSearchParams()
@@ -591,13 +543,14 @@ export default function DashboardPage() {
     return params.toString()
   }, [branchFilter, period])
 
-  const load = useCallback(async () => {
-    setLoading(true)
+  const load = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setLoading(true)
     try {
       const data = await api.get<DashboardSummary>(`/dashboard/summary${query ? `?${query}` : ''}`)
       setData(data)
+      setLastUpdate(Date.now())
     } finally {
-      setLoading(false)
+      if (!opts?.silent) setLoading(false)
     }
   }, [query])
 
@@ -608,13 +561,13 @@ export default function DashboardPage() {
     return params.toString()
   }, [branchFilter, trendGran])
 
-  const loadTrend = useCallback(async () => {
-    setTrendLoading(true)
+  const loadTrend = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setTrendLoading(true)
     try {
       const d = await api.get<{ points: SalesTrendPoint[] }>(`/dashboard/trend?${trendQuery}`)
       setTrend(d.points)
     } finally {
-      setTrendLoading(false)
+      if (!opts?.silent) setTrendLoading(false)
     }
   }, [trendQuery])
 
@@ -629,26 +582,41 @@ export default function DashboardPage() {
   useEffect(() => {
     const s = getSocket()
     const evs = [
-      'sale:created',
-      'sale:updated',
-      'sale:completed',
-      'sale:returned',
-      'expense:created',
-      'expense:deleted',
-      'scrap:created',
-      'scrap:delivered',
-      'silver:updated',
-      'branch:created',
-      'branch:updated',
-      'branch:deleted',
+      EVENTS.SALE_CREATED,
+      EVENTS.SALE_UPDATED,
+      EVENTS.SALE_COMPLETED,
+      EVENTS.SALE_RETURNED,
+      EVENTS.EXPENSE_CREATED,
+      EVENTS.EXPENSE_DELETED,
+      EVENTS.SCRAP_CREATED,
+      EVENTS.SCRAP_DELIVERED,
+      EVENTS.SILVER_STOCK_UPDATED,
+      EVENTS.SILVER_TRANSFER_CREATED,
+      EVENTS.SILVER_CONVERT_CREATED,
+      EVENTS.INVOICE_CREATED,
+      EVENTS.INVOICE_PAID,
+      EVENTS.SUPPLIERS_UPDATED,
+      EVENTS.BRANCH_CREATED,
+      EVENTS.BRANCH_UPDATED,
+      EVENTS.BRANCH_DELETED,
     ]
     const handler = () => {
-      load()
-      loadTrend()
+      load({ silent: true })
+      loadTrend({ silent: true })
     }
     for (const ev of evs) s.on(ev, handler)
+    const onConnect = () => {
+      setConnected(true)
+      handler()
+    }
+    const onDisconnect = () => setConnected(false)
+    s.on(EVENTS.SOCKET_CONNECTED, onConnect)
+    s.on(EVENTS.SOCKET_DISCONNECTED, onDisconnect)
+    if (s.connected) setConnected(true)
     return () => {
       for (const ev of evs) s.off(ev, handler)
+      s.off(EVENTS.SOCKET_CONNECTED, onConnect)
+      s.off(EVENTS.SOCKET_DISCONNECTED, onDisconnect)
     }
   }, [load, loadTrend])
 
@@ -762,6 +730,28 @@ export default function DashboardPage() {
                 </button>
               ))}
             </div>
+            <span className="ms-auto flex items-center gap-2 text-xs font-medium">
+              <span
+                className={`relative flex h-2.5 w-2.5`}
+                title={connected ? 'متصل بالبث المباشر' : 'غير متصل'}
+              >
+                {connected && (
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+                )}
+                <span
+                  className={`relative inline-flex h-2.5 w-2.5 rounded-full ${
+                    connected ? 'bg-emerald-500' : 'bg-red-500'
+                  }`}
+                />
+              </span>
+              <span className={connected ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}>
+                {connected ? 'بث مباشر' : 'غير متصل'}
+              </span>
+              <span className="hidden text-muted-foreground sm:inline">· آخر تحديث</span>
+              <span className="hidden tabular-nums text-muted-foreground sm:inline" dir="ltr">
+                {fmtClock(lastUpdate)}
+              </span>
+            </span>
           </CardContent>
         </Card>
       </FadeIn>
@@ -780,8 +770,17 @@ export default function DashboardPage() {
           value={fmt(kpis.profit)}
           sub={`بعد خصم المصروفات · بنسبة ${kpis.profitRate}% من المبيعات`}
           icon={TrendingUp}
-          iconCls="bg-primary/15 text-primary"
-          valueCls={profitCls}
+          iconCls={
+            kpis.profit < 0
+              ? 'bg-white/15 text-white'
+              : 'bg-primary/15 text-primary'
+          }
+          valueCls={
+            kpis.profit < 0
+              ? 'text-white'
+              : profitCls
+          }
+          tone={kpis.profit < 0 ? 'danger' : 'default'}
         />
         <KpiCard
           label="المصروفات"
@@ -944,53 +943,6 @@ export default function DashboardPage() {
         </Card>
       </FadeIn>
 
-      {/* Silver inventory */}
-      <FadeIn delay={0.05}>
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Scale className="h-4 w-4 text-primary" />
-              مخزون الفضة بالجرام — حسب الفرع
-            </CardTitle>
-            <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
-              {SILVER_SEGMENTS.map((s) => (
-                <span key={s.key} className="flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-full" style={{ background: s.color }} /> {s.label}
-                </span>
-              ))}
-            </div>
-          </CardHeader>
-          <CardContent>
-            <div className="mb-4 sm:hidden">
-              <select
-                aria-label="اختيار فرع الفضة"
-                value={silverBranch === 'all' ? 'all' : String(silverBranch)}
-                onChange={(e) => setSilverBranch(e.target.value === 'all' ? 'all' : Number(e.target.value))}
-                className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-              >
-                <option value="all">كل الفروع</option>
-                {data.byBranch.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {data.byBranch.length === 0 ? (
-              <p className="py-8 text-center text-sm text-muted-foreground">لا توجد فروع</p>
-            ) : (
-              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                {data.byBranch.map((b, i) => (
-                  <div key={b.id} className={silverBranch === 'all' || silverBranch === b.id ? '' : 'hidden sm:block'}>
-                    <BranchSilverPie row={b} delay={0.08 * i} />
-                  </div>
-                ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      </FadeIn>
-
       {/* Top items + silver ops */}
       <div className="grid gap-6 lg:grid-cols-2">
         <FadeIn>
@@ -1005,7 +957,7 @@ export default function DashboardPage() {
               {data.topItems.length === 0 ? (
                 <p className="py-8 text-center text-sm text-muted-foreground">لا توجد مبيعات في هذه الفترة</p>
               ) : (
-                data.topItems.map((it, i) => <TopItemRow key={it.id} rank={i + 1} item={it} delay={0.05 * i} />)
+                data.topItems.map((it, i) => <TopItemRow key={`${it.name}-${i}`} rank={i + 1} item={it} delay={0.05 * i} />)
               )}
             </CardContent>
           </Card>
@@ -1024,7 +976,7 @@ export default function DashboardPage() {
                 {data.topSold.length === 0 ? (
                   <p className="py-8 text-center text-sm text-muted-foreground">لا توجد مبيعات في هذه الفترة</p>
                 ) : (
-                  data.topSold.map((it, i) => <TopItemRow key={it.id} rank={i + 1} item={it} delay={0.05 * i} />)
+                  data.topSold.map((it, i) => <TopItemRow key={`${it.name}-${i}`} rank={i + 1} item={it} delay={0.05 * i} />)
                 )}
               </CardContent>
             </Card>
@@ -1120,7 +1072,7 @@ export default function DashboardPage() {
         </Card>
       </FadeIn>
 
-      {/* Recent activities */}
+      /* Recent activities */
       <FadeIn delay={0.05}>
         <Card>
           <CardHeader>

@@ -3,12 +3,15 @@ import { Link, useParams } from 'react-router-dom'
 import {
   ArrowLeftRight,
   ArrowRight,
+  Building2,
+  Coins,
   History,
   Loader2,
   Plus,
   Save,
-  Scale,
   Settings2,
+  Sparkles,
+  TrendingUp,
   UserRound,
   X,
 } from 'lucide-react'
@@ -16,10 +19,13 @@ import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { useBranches } from '@/lib/useBranches'
 import { getSocket } from '@/lib/socket'
+import { EVENTS } from '@/lib/events'
 import { useAuth } from '@/lib/auth'
 import type { ConvertSilverInput, Silver, SilverLog, SilverPurchaseInput, SilverSource, BullionType } from '@/lib/types'
 import { SILVER_LOG_REASON_LABELS, SILVER_SOURCE_LABELS } from '@/lib/types'
 import { fmtNumber as fm } from '@/lib/format'
+import { cn } from '@/lib/utils'
+import { FadeIn, Stagger, StaggerItem } from '@/components/motion'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -188,21 +194,26 @@ export default function SilverPage() {
 
   useEffect(() => {
     const s = getSocket()
-    const onSilver = (p: { branchId: number; silver: Silver }) => {
+    const onSilverStock = (p: { branchId: number; type: 'MEN' | 'WOMEN' | 'SCRAP'; currentGrams: number }) => {
       if (p.branchId !== id) return
       setUpdating(true)
-      setSilver(p.silver)
-      setForm({
-        menGrams: String(p.silver.menGrams),
-        womenGrams: String(p.silver.womenGrams),
-        kasrGrams: String(p.silver.kasrGrams),
+      setSilver((prev) => {
+        if (!prev) return prev
+        const key = p.type === 'MEN' ? 'menGrams' : p.type === 'WOMEN' ? 'womenGrams' : 'kasrGrams'
+        const next = { ...prev, [key]: p.currentGrams }
+        setForm({
+          menGrams: String(next.menGrams),
+          womenGrams: String(next.womenGrams),
+          kasrGrams: String(next.kasrGrams),
+        })
+        return next
       })
-      toast.info('تم تحديث الفضة بواسطة مستخدم آخر', { id: 'silver-update' })
+      toast.info('تم تحديث رصيد هذه الفضة تلقائيًا من عملية أخرى', { id: 'silver-update' })
       window.setTimeout(() => setUpdating(false), 1500)
     }
-    s.on('silver:updated', onSilver)
+    s.on(EVENTS.SILVER_STOCK_UPDATED, onSilverStock)
     return () => {
-      s.off('silver:updated', onSilver)
+      s.off(EVENTS.SILVER_STOCK_UPDATED, onSilverStock)
     }
   }, [id])
 
@@ -394,53 +405,98 @@ export default function SilverPage() {
   }
 
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <Button asChild variant="ghost" size="sm" className="mb-1 -ms-2">
-            <Link to="/branches">
-              <ArrowRight className="h-4 w-4 rtl:rotate-180" />
-              الفروع
-            </Link>
-          </Button>
-          <h1 className="flex items-center gap-2 text-2xl font-bold">
-            <Scale className="h-6 w-6" />
-            مخزون الفضة — {branch.name}
-          </h1>
+    <div className="mx-auto max-w-5xl space-y-6">
+      {/* Hero header */}
+      <FadeIn>
+        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-l from-primary via-primary to-[#9C6BF0] p-6 text-primary-foreground shadow-lg sm:p-8">
+          <div className="pointer-events-none absolute -end-8 -top-10 h-44 w-44 rounded-full bg-white/10 blur-2xl" />
+          <div className="pointer-events-none absolute -bottom-12 start-1/3 h-36 w-36 rounded-full bg-white/10 blur-2xl" />
+          <div className="relative flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <Button asChild variant="ghost" size="sm" className="-ms-2 mb-1 text-primary-foreground/90 hover:bg-white/10 hover:text-primary-foreground">
+                <Link to="/branches">
+                  <ArrowRight className="h-4 w-4 rtl:rotate-180" />
+                  الفروع
+                </Link>
+              </Button>
+              <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-medium backdrop-blur">
+                <Building2 className="h-3.5 w-3.5" />
+                مخزون الفضة
+              </div>
+              <h1 className="text-2xl font-bold sm:text-3xl">مخزون الفضة — {branch.name}</h1>
+            </div>
+            {updating && (
+              <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-emerald-500/90 px-3 py-1 text-xs font-medium text-white sm:self-center">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
+                تم التحديث مباشر
+              </span>
+            )}
+          </div>
         </div>
-        {updating && (
-          <span className="animate-pulse rounded-full bg-emerald-100 px-3 py-1 text-xs font-medium text-emerald-700">
-            تم التحديث مباشر
-          </span>
-        )}
-      </div>
+      </FadeIn>
 
       {/* بطاقات الأرصدة الحالية */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        {[
-          { label: 'فضة رجالي', value: totals.men },
-          { label: 'فضة حريمي', value: totals.women },
-          { label: 'كسر', value: totals.kasr },
-        ].map((t) => (
-          <Card key={t.label} className={updating ? 'ring-2 ring-emerald-300' : ''}>
+      <Stagger className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+        <StaggerItem className="h-full">
+          <Card className={cn('h-full', updating ? 'ring-2 ring-emerald-300' : '')}>
             <CardContent className="space-y-1 p-4">
-              <p className="text-xs text-muted-foreground">{t.label}</p>
-              <p dir="ltr" className="text-xl font-bold tabular-nums">
-                {fmt3(t.value)}
+              <div className="flex items-center justify-between">
+                <p className="text-xs text-muted-foreground">فضة رجالي</p>
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400">
+                  <TrendingUp className="h-3.5 w-3.5" />
+                </span>
+              </div>
+              <p dir="ltr" className="text-2xl font-bold tabular-nums">
+                {fmt3(totals.men)}
                 <span className="ms-1 text-xs font-normal text-muted-foreground">جم</span>
               </p>
             </CardContent>
           </Card>
-        ))}
-      </div>
-      <Card>
-        <CardContent className="flex flex-wrap items-center justify-between gap-2 p-4">
-          <p className="text-sm text-muted-foreground">إجمالي رصيد الفضة بالفرع</p>
-          <p dir="ltr" className="text-lg font-bold tabular-nums">
-            {fmt3(totals.total)} جم
-          </p>
-        </CardContent>
-      </Card>
+        </StaggerItem>
+        <StaggerItem className="h-full">
+          <Card className={cn('h-full', updating ? 'ring-2 ring-emerald-300' : '')}>
+            <CardContent className="space-y-1 p-4">
+              <div className="flex items-center justify-between">
+                <p className="text-xs text-muted-foreground">فضة حريمي</p>
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-pink-500/15 text-pink-600 dark:text-pink-400">
+                  <Sparkles className="h-3.5 w-3.5" />
+                </span>
+              </div>
+              <p dir="ltr" className="text-2xl font-bold tabular-nums">
+                {fmt3(totals.women)}
+                <span className="ms-1 text-xs font-normal text-muted-foreground">جم</span>
+              </p>
+            </CardContent>
+          </Card>
+        </StaggerItem>
+        <StaggerItem className="h-full">
+          <Card className={cn('h-full', updating ? 'ring-2 ring-emerald-300' : '')}>
+            <CardContent className="space-y-1 p-4">
+              <div className="flex items-center justify-between">
+                <p className="text-xs text-muted-foreground">كسر</p>
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                  <Coins className="h-3.5 w-3.5" />
+                </span>
+              </div>
+              <p dir="ltr" className="text-2xl font-bold tabular-nums">
+                {fmt3(totals.kasr)}
+                <span className="ms-1 text-xs font-normal text-muted-foreground">جم</span>
+              </p>
+            </CardContent>
+          </Card>
+        </StaggerItem>
+        <StaggerItem className="h-full">
+          <Card className="h-full bg-gradient-to-br from-primary to-[#723EC3] text-primary-foreground">
+            <CardContent className="space-y-1 p-4">
+              <p className="text-xs font-medium text-primary-foreground/80">إجمالي رصيد الفضة</p>
+              <p dir="ltr" className="text-2xl font-bold tabular-nums">
+                {fmt3(totals.total)}
+                <span className="ms-1 text-xs font-normal text-primary-foreground/80">جم</span>
+              </p>
+            </CardContent>
+          </Card>
+        </StaggerItem>
+      </Stagger>
 
       {/* إضافة / تعديل الفضة */}
       {isAdmin && (
@@ -843,8 +899,8 @@ export default function SilverPage() {
                       <span
                         className={
                           positive
-                            ? 'font-bold tabular-nums text-emerald-600'
-                            : 'font-bold tabular-nums text-red-600'
+                            ? 'inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-bold tabular-nums text-emerald-600 dark:text-emerald-400'
+                            : 'inline-flex items-center gap-1 rounded-full bg-red-500/15 px-2.5 py-0.5 font-bold tabular-nums text-red-600 dark:text-red-400'
                         }
                       >
                         {positive ? '+' : '−'}

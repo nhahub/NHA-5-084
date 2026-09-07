@@ -4,6 +4,7 @@ node_modules/
 # build output
 dist/
 build/
+*.tsbuildinfo
 
 # env
 .env
@@ -21,3 +22,6 @@ Thumbs.db
 
 # prisma
 server/prisma/*.db
+
+# قواعد بيانات (SaaS) والنسخ الاحتياطية — بيانات تجارية حقيقية لا تعرض على git
+backups/

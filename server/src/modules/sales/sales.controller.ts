@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { Prisma, SaleStatus, SilverType } from '@prisma/client';
 import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
+import { resilientTransaction } from '../../lib/prisma.js';
 import { emitToBranch } from '../../lib/socket.js';
 import { round2, round3, round4, refineWeight, refineBullion, moveSilver, getAvgCostByType } from '../../lib/silver.js';
 
@@ -18,6 +19,22 @@ const SALE_INCLUDE = {
 } satisfies Prisma.SaleInclude;
 
 type PaymentMethod = 'CASH' | 'CARD' | 'WALLET' | 'TRANSFER';
+
+/** توزيع مبلغ على طرق الدفع المختارة بالتساوي، والباقي على آخر طريقة */
+function splitPayments(
+  methods: PaymentMethod[],
+  amount: number,
+): Array<{ paymentMethod: PaymentMethod; amount: number }> {
+  const parts = methods
+    .slice(0, Math.max(1, methods.length))
+    .map((m) => ({ paymentMethod: m, amount: round2(amount / Math.max(1, methods.length)) }));
+  const sum = round2(parts.reduce((a, p) => a + p.amount, 0));
+  const diff = round2(amount - sum);
+  if (parts.length && diff !== 0) {
+    parts[parts.length - 1].amount = round2(parts[parts.length - 1].amount + diff);
+  }
+  return parts.filter((p) => p.amount > 0);
+}
 
 interface PaymentLike {
   id: number;
@@ -242,7 +259,7 @@ export async function createSale(req: Request, res: Response): Promise<void> {
   const branch = await prisma.branch.findUnique({ where: { id: branchId } });
   if (!branch) throw new AppError(404, 'الفرع غير موجود');
   if (!body.items?.length) throw new AppError(400, 'يجب إضافة صنف واحد على الأقل');
-  if (!body.payments?.length) throw new AppError(400, 'يجب تحديد طريقة دفع واحدة على الأقل');
+  if (status !== 'RESERVED' && !body.payments?.length) throw new AppError(400, 'يجب تحديد طريقة دفع واحدة على الأقل');
 
   // ── تطبيع الأسطر وحساب الإجمالي ──
   let total = 0;
@@ -259,8 +276,9 @@ export async function createSale(req: Request, res: Response): Promise<void> {
     if (!Number.isInteger(quantity) || quantity <= 0) {
       throw new AppError(400, `الكمية غير صالحة للصنف «${it.itemName}»`);
     }
-    const unitPrice = round2(Number(it.unitPrice));
-    if (unitPrice <= 0) throw new AppError(400, `سعر الوحدة غير صالح للصنف «${it.itemName}»`);
+    const unitPriceInput = Number(it.unitPrice);
+    if (!(unitPriceInput > 0)) throw new AppError(400, `سعر الوحدة غير صالح للصنف «${it.itemName}»`);
+    const unitPrice = round2(unitPriceInput);
 
     // سبائك — تُسعَّر على الوزن الأصلي وتخصم محيَّفة من رصيد BULLION
     if (it.itemType === SilverType.BULLION) {
@@ -270,7 +288,8 @@ export async function createSale(req: Request, res: Response): Promise<void> {
       if (w <= 0) throw new AppError(400, 'وزن السبيكة غير صالح');
       const original = round3(w * quantity);
       const refined = refineBullion(original);
-      const lineTotal = round2(unitPrice * original);
+      // تُحسب على سعر الجرام غير المقرب ليطابق حساب الواجهة round2(original × g)
+      const lineTotal = round2(unitPriceInput * original);
       total += lineTotal;
 
       const btName = bullionTypeMap.get(Number(it.bullion.bullionTypeId)) ?? 'سبائك';
@@ -340,17 +359,17 @@ export async function createSale(req: Request, res: Response): Promise<void> {
   // ── قواعد الدفع حسب الحالة ──
   const paidSum = round2(body.payments.reduce((a, p) => a + Number(p.amount), 0));
   for (const p of body.payments) {
-    if (!(Number(p.amount) > 0)) throw new AppError(400, 'قيمة الدفعة غير صالحة');
+    if (!(Number(p.amount) >= 0)) throw new AppError(400, 'قيمة الدفعة غير صالحة');
   }
   if (status === 'RESERVED') {
-    if (paidSum <= 0 || paidSum >= total) {
-      throw new AppError(400, `في الحجز يجب أن يكون المدفوع عربونًا أكبر من صفر وأقل من الإجمالي (${total})`);
+    if (paidSum >= total) {
+      throw new AppError(400, `في الحجز يجب أن يكون المدفوع أقل من الإجمالي (${total}) — ويمكن تركه صفرًا (حجز بدون عربون)`);
     }
   } else if (Math.abs(paidSum - total) > 0.009) {
-    throw new AppError(400, `مجموع الدفعات (${paidSum}) لا يساوي الإجمالي (${total})`);
+    throw new AppError(400, `إجمالي الدفعات (${paidSum}) لا يساوي إجمالي البيعة (${total}) — راجع طرق الدفع والمبالغ`);
   }
 
-  const sale = await prisma.$transaction(async (tx) => {
+  const sale = await resilientTransaction(async (tx) => {
     const created = await tx.sale.create({
       data: {
         branchId,
@@ -430,7 +449,8 @@ export async function createSale(req: Request, res: Response): Promise<void> {
         }
       }
 
-      if (n.itemType && n.refinedGrams != null && n.refinedGrams > 0) {
+      // الفضة الموزونة (غير السبائك) تُخصم من رصيد silver_stocks؛ السبائك تُدار حصرًا عبر branch_bullions
+      if (n.itemType && n.itemType !== SilverType.BULLION && n.refinedGrams != null && n.refinedGrams > 0) {
         await moveSilver(tx, {
           branchId,
           type: n.itemType,
@@ -446,7 +466,7 @@ export async function createSale(req: Request, res: Response): Promise<void> {
 
     // دفتر الدفعات الموحّد
     await tx.payment.createMany({
-      data: body.payments.map((p) => ({
+      data: body.payments.filter((p) => Number(p.amount) > 0).map((p) => ({
         branchId,
         docType: 'SALE' as const,
         saleId: created.id,
@@ -648,7 +668,7 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
             workshopShare: r.workshopShare != null ? new Prisma.Decimal(r.workshopShare) : null,
           },
         });
-        if (effectiveType && refined > 0) {
+        if (effectiveType && effectiveType !== SilverType.BULLION && refined > 0) {
           await moveSilver(tx, {
             branchId,
             type: effectiveType,
@@ -675,18 +695,7 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
           await tx.branchBullion.update({ where: { id: stock.id }, data: { count: { increment: bl.count } } });
         }
         await tx.bullionLine.deleteMany({ where: { saleItemId: old.id } });
-        if (bl.refinedGrams.toNumber() > 0) {
-          await moveSilver(tx, {
-            branchId,
-            type: SilverType.BULLION,
-            deltaGrams: bl.refinedGrams.toNumber(),
-            reason: 'SALE_RETURN',
-            docType: 'SALE',
-            docId: saleId,
-            userId: req.user!.id,
-            note: `حذف سبيكة من بيع #${saleId}`,
-          });
-        }
+        // رصيد السبائك يُدار حصرًا عبر branch_bullions — لا حركة على silver_stocks لـ BULLION
       } else if (old.itemType && old.weightGrams) {
         await moveSilver(tx, {
           branchId,
@@ -722,33 +731,35 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
     });
 
     if (isReserved) {
-      // حجز: دفعة واحدة هي قيمة العربون الحالي (إن وُجدت)
+      // حجز: توزيع العربون الحالي على طرق الدفع المختارة (إن وُجد)
       const paid = round2(body.paidAmount ?? 0);
       const oldPaymentIds = sale.payments.map((p) => p.id);
       if (oldPaymentIds.length) await tx.payment.deleteMany({ where: { id: { in: oldPaymentIds } } });
-      if (paid > 0) {
-        await tx.payment.create({
-          data: {
+      const parts = splitPayments(body.paymentMethods ?? ['CASH'], paid);
+      if (parts.length) {
+        await tx.payment.createMany({
+          data: parts.map((p) => ({
             branchId,
             docType: 'SALE' as const,
             saleId,
-            method: body.paymentMethods?.[0] ?? 'CASH',
-            amount: new Prisma.Decimal(paid),
-          },
+            method: p.paymentMethod,
+            amount: new Prisma.Decimal(p.amount),
+          })),
         });
       }
     } else {
-      // تامة: دفعة واحدة بإجمالي البيعة
+      // تامة: توزيع إجمالي البيعة على طرق الدفع المختارة
       const oldPaymentIds = sale.payments.map((p) => p.id);
       if (oldPaymentIds.length) await tx.payment.deleteMany({ where: { id: { in: oldPaymentIds } } });
-      await tx.payment.create({
-        data: {
+      const parts = splitPayments(body.paymentMethods ?? ['CASH'], total);
+      await tx.payment.createMany({
+        data: parts.map((p) => ({
           branchId,
           docType: 'SALE' as const,
           saleId,
-          method: body.paymentMethods?.[0] ?? 'CASH',
-          amount: new Prisma.Decimal(total),
-        },
+          method: p.paymentMethod,
+          amount: new Prisma.Decimal(p.amount),
+        })),
       });
     }
 
@@ -834,7 +845,7 @@ async function restoreItemStock(
   saleId: number,
   item: ItemLike & { bullionLine: BullionLineLike | null },
 ): Promise<void> {
-  // سبيكة → استعادة العدد بالمخزون + جرامات BULLION المحيَّفة
+  // سبيكة → استعادة العدد بمخزون السبائك (بدون حركة على silver_stocks — يُدار عبر branch_bullions)
   if (item.bullionLine) {
     const bl = item.bullionLine;
     const existing = await tx.branchBullion.findFirst({
@@ -859,17 +870,6 @@ async function restoreItemStock(
         },
       });
     }
-    const btName = bl.bullionType?.name ?? 'سبائك';
-    await moveSilver(tx, {
-      branchId,
-      type: SilverType.BULLION,
-      deltaGrams: bl.refinedGrams.toNumber(),
-      reason: 'SALE_RETURN',
-      docType: 'SALE',
-      docId: saleId,
-      userId,
-      note: `مرتجع بيع #${saleId} — سبائك ${btName}`,
-    });
     return;
   }
 

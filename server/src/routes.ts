@@ -10,6 +10,7 @@ import expensesRoutes from './modules/expenses/expenses.routes.js';
 import reportsRoutes from './modules/reports/reports.routes.js';
 import suppliersRoutes from './modules/suppliers/suppliers.routes.js';
 import dashboardRoutes from './modules/dashboard/dashboard.routes.js';
+import auditRoutes from './modules/audit/audit.routes.js';
 
 const router = Router();
 
@@ -28,5 +29,6 @@ router.use('/branches', reportsRoutes);
 router.use('/catalog', catalogRoutes);
 router.use('/suppliers', suppliersRoutes);
 router.use('/dashboard', dashboardRoutes);
+router.use('/audit', auditRoutes);
 
 export default router;

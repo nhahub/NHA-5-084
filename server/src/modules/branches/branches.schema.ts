@@ -18,6 +18,11 @@ export const paramIdSchema = z.object({
   id: z.coerce.number().int().positive(),
 });
 
+export const paramBullionIdSchema = z.object({
+  id: z.coerce.number().int().positive(),
+  bullionId: z.coerce.number().int().positive(),
+});
+
 export const silverStockParamsSchema = z.object({
   id: z.coerce.number().int().positive(),
   type: z.enum(['MEN', 'WOMEN', 'SCRAP']),

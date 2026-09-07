@@ -3,7 +3,8 @@ import { Prisma, MovementReason, SilverType } from '@prisma/client';
 import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { emitToAdmins } from '../../lib/socket.js';
-import { moveSilver } from '../../lib/silver.js';
+import { audit } from '../../lib/audit.js';
+import { moveSilver, getAvgCostByType, round2, round3 } from '../../lib/silver.js';
 
 export async function listBranches(req: Request, res: Response): Promise<void> {
   const isAdmin = req.user!.role === 'ADMIN';
@@ -120,6 +121,17 @@ export async function createBranch(req: Request, res: Response): Promise<void> {
   });
 
   emitToAdmins('branch:created', { id: branch.id, name: branch.name });
+
+  await audit({
+    actorId: req.user!.id,
+    actorName: req.user!.name,
+    action: 'BRANCH_CREATE',
+    entity: 'BRANCH',
+    entityId: branch.id,
+    detail: { name: branch.name, address: branch.address, phone: branch.phone },
+    ip: req.ip,
+  });
+
   res.status(201).json({ branch });
 }
 
@@ -130,21 +142,86 @@ export async function updateBranch(req: Request, res: Response): Promise<void> {
   const existing = await prisma.branch.findUnique({ where: { id } });
   if (!existing) throw new AppError(404, 'الفرع غير موجود');
 
-  const dup = await prisma.branch.findUnique({ where: { name } });
+  const dup = name !== undefined ? await prisma.branch.findUnique({ where: { name } }) : null;
   if (dup && dup.id !== id) throw new AppError(409, 'اسم الفرع موجود بالفعل');
 
   const branch = await prisma.branch.update({ where: { id }, data: { name, address, phone } });
   emitToAdmins('branch:updated', { id: branch.id, name: branch.name });
+
+  await audit({
+    actorId: req.user!.id,
+    actorName: req.user!.name,
+    action: 'BRANCH_UPDATE',
+    entity: 'BRANCH',
+    entityId: id,
+    detail: { name, address, phone },
+    ip: req.ip,
+  });
+
   res.json({ branch });
 }
 
 export async function deleteBranch(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
-  const existing = await prisma.branch.findUnique({ where: { id } });
-  if (!existing) throw new AppError(404, 'الفرع غير موجود');
 
-  await prisma.branch.delete({ where: { id } });
+  // الفحص والحذف داخل معاملة واحدة بقفل الصف — الصفوف المرتبطة بالفرع (FK) تُؤجل لانتهاء المعاملة
+  const deleted = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM branches WHERE id = ${id} FOR UPDATE`;
+    const existing = await tx.branch.findUnique({ where: { id } });
+    if (!existing) throw new AppError(404, 'الفرع غير موجود');
+
+    // حارس محوري: الحذف يمسح التاريخ المالي للفرع بالكامل عبر CASCADE
+    // (مبيعات/مرتجعات/مدفوعات/مصروفات/فواتير موردين/مشتريات وتسليم كسر/فضة)
+    // وكذلك سجلات تحويل الفضة التي يشارك فيها الطرف الآخر — فتآكل تاريخ الفروع المجاورة.
+    const [sales, expenses, scrapPurchases, scrapDeliveries, supplierInvoices, bullionPurchases, movements, transfers, suppliers] =
+      await Promise.all([
+        tx.sale.count({ where: { branchId: id } }),
+        tx.expense.count({ where: { branchId: id } }),
+        tx.scrapPurchase.count({ where: { branchId: id } }),
+        tx.scrapDelivery.count({ where: { branchId: id } }),
+        tx.supplierInvoice.count({ where: { branchId: id } }),
+        tx.bullionPurchase.count({ where: { branchId: id } }),
+        tx.silverMovement.count({ where: { branchId: id } }),
+        tx.silverTransfer.count({ where: { OR: [{ fromBranchId: id }, { toBranchId: id }] } }),
+        tx.supplier.count({ where: { branchId: id } }),
+      ]);
+
+    const scope: Array<[string, number]> = [
+      ['بيعة', sales],
+      ['مصروف', expenses],
+      ['شراء كسر', scrapPurchases],
+      ['تسليم كسر', scrapDeliveries],
+      ['فاتورة مورد', supplierInvoices],
+      ['شراء سبيكة', bullionPurchases],
+      ['حركة فضة', movements],
+      ['تحويل فضة', transfers],
+      ['مورد', suppliers],
+    ];
+    const active = scope.filter(([, c]) => c > 0);
+    if (active.length > 0) {
+      const summary = active.map(([label, c]) => `${label}: ${c}`).join('، ');
+      throw new AppError(
+        400,
+        `لا يمكن حذف الفرع — لديه سجل مالي محفوظ (${summary}). عطّل الفرع أو تعامل مع فروعه بدل الحذف`,
+      );
+    }
+
+    await tx.branch.delete({ where: { id } });
+    return existing;
+  });
+
   emitToAdmins('branch:deleted', { id });
+
+  await audit({
+    actorId: req.user!.id,
+    actorName: req.user!.name,
+    action: 'BRANCH_DELETE',
+    entity: 'BRANCH',
+    entityId: id,
+    detail: { name: deleted.name },
+    ip: req.ip,
+  });
+
   res.json({ message: 'تم حذف الفرع' });
 }
 
@@ -258,7 +335,7 @@ export async function listBullions(req: Request, res: Response): Promise<void> {
 export async function createBullion(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
   const { items } = req.body as {
-    items: { bullionTypeId: number; weightPerBullion: number; count: number }[];
+    items: { bullionTypeId: number; weightPerBullion: number; count: number; costPerGram: number }[];
   };
 
   if (!Array.isArray(items) || items.length === 0) {
@@ -269,12 +346,14 @@ export async function createBullion(req: Request, res: Response): Promise<void> 
     bullionTypeId: Number(it.bullionTypeId),
     weightPerBullion: Number(it.weightPerBullion),
     count: Number(it.count),
+    costPerGram: Number(it.costPerGram),
   }));
 
   for (const it of normalized) {
     if (!Number(it.bullionTypeId)) throw new AppError(400, 'نوع السبيكة مطلوب');
     if (!(Number(it.weightPerBullion) > 0)) throw new AppError(400, 'وزن السبيكة غير صالح');
     if (!Number.isInteger(Number(it.count)) || Number(it.count) < 0) throw new AppError(400, 'العدد غير صالح');
+    if (!(Number(it.costPerGram) > 0)) throw new AppError(400, 'سعر شراء جرام السبيكة مطلوب');
   }
 
   const typeIds = [...new Set(normalized.map((it) => it.bullionTypeId))];
@@ -294,6 +373,19 @@ export async function createBullion(req: Request, res: Response): Promise<void> 
         update: { count: { increment: it.count } },
         create: { branchId, bullionTypeId: it.bullionTypeId, weightPerBullion: it.weightPerBullion, count: it.count },
       });
+      if (it.count > 0) {
+        await tx.bullionPurchase.create({
+          data: {
+            branchId,
+            bullionTypeId: it.bullionTypeId,
+            weightPerBullion: it.weightPerBullion,
+            count: it.count,
+            originalGrams: round3(it.weightPerBullion * it.count),
+            costPerGram: round2(it.costPerGram),
+            userId: req.user!.id,
+          },
+        });
+      }
     }
   });
 
@@ -325,6 +417,8 @@ export async function transferBullions(req: Request, res: Response): Promise<voi
   if (typeCount !== typeIds.length) throw new AppError(404, 'نوع السبيكة غير موجود');
 
   await prisma.$transaction(async (tx) => {
+    // سعر شراء السبائك في المصدر — يُنقل للوجهة كأساس تكلفة
+    const carriedCost = await getAvgCostByType(tx, fromBranchId, SilverType.BULLION);
     for (const it of items) {
       const bullionTypeId = Number(it.bullionTypeId);
       const weightPerBullion = Number(it.weightPerBullion);
@@ -343,14 +437,18 @@ export async function transferBullions(req: Request, res: Response): Promise<voi
           },
         },
       });
-      if (!fromBullion || fromBullion.count < count) {
+      if (!fromBullion) {
         throw new AppError(400, 'الرصيد غير كافٍ لنوع السبيكة المطلوب');
       }
 
-      await tx.branchBullion.update({
-        where: { id: fromBullion.id },
+      // خصم ذرّي مشروط — يضمن ألا يتجاوز التحويل الرصيد المتاح حتى عند تزامن التحويلات
+      const decremented = await tx.branchBullion.updateMany({
+        where: { id: fromBullion.id, count: { gte: count } },
         data: { count: { decrement: count } },
       });
+      if (decremented.count === 0) {
+        throw new AppError(400, 'الرصيد غير كافٍ لنوع السبيكة المطلوب');
+      }
 
       await tx.branchBullion.upsert({
         where: {
@@ -363,6 +461,20 @@ export async function transferBullions(req: Request, res: Response): Promise<voi
         update: { count: { increment: count } },
         create: { branchId: toBranchId, bullionTypeId, weightPerBullion, count },
       });
+
+      if (carriedCost > 0) {
+        await tx.bullionPurchase.create({
+          data: {
+            branchId: toBranchId,
+            bullionTypeId,
+            weightPerBullion,
+            count,
+            originalGrams: round3(weightPerBullion * count),
+            costPerGram: round2(carriedCost),
+            userId: req.user!.id,
+          },
+        });
+      }
     }
   });
 
@@ -375,4 +487,27 @@ export async function transferBullions(req: Request, res: Response): Promise<voi
     orderBy: [{ weightPerBullion: 'asc' }],
   });
   res.status(201).json({ items: bullions.map(serializeBullion) });
+}
+
+// حذف صف سبائك من رصيد الفرع — لتنظيف صفوف بلا نوع (نوع محذوف) لا يمكن بيعها
+export async function deleteBranchBullion(req: Request, res: Response): Promise<void> {
+  const branchId = Number(req.params.id);
+  const bullionId = Number(req.params.bullionId);
+
+  const row = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM branch_bullions WHERE id = ${bullionId} FOR UPDATE`;
+    const found = await tx.branchBullion.findFirst({ where: { id: bullionId, branchId } });
+    if (!found) throw new AppError(404, 'الصف غير موجود في مخزون الفرع');
+    await tx.branchBullion.delete({ where: { id: bullionId } });
+    return found;
+  });
+  void row;
+
+  emitToAdmins('bullion:updated', { branchId });
+  const bullions = await prisma.branchBullion.findMany({
+    where: { branchId },
+    include: { bullionType: true },
+    orderBy: [{ weightPerBullion: 'asc' }],
+  });
+  res.json({ items: bullions.map(serializeBullion) });
 }

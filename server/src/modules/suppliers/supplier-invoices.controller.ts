@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { Prisma, SilverType } from '@prisma/client';
 import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
+import { resilientTransaction } from '../../lib/prisma.js';
 import { getIo, emitToBranch } from '../../lib/socket.js';
 import { round2, round3, moveSilver } from '../../lib/silver.js';
 import type { SupplierPaymentInput, CreateInvoiceInput } from './supplier-invoices.schema.js';
@@ -46,7 +47,10 @@ export function serializeInvoice(inv: InvoiceWithRelations) {
   const payments = inv.payments.filter((p) => !p.isAdvance);
   const remainingByMethod = remainingByMethodOf(inv.terms, inv.advances, payments);
   const fullyPaid = Object.values(remainingByMethod).every((v) => v <= 0.009);
-  const totalEgpPaid = round2(payments.reduce((a, p) => a + p.egpValue.toNumber(), 0));
+  const paidAmount = round2(payments.reduce((a, p) => a + p.egpValue.toNumber(), 0));
+  const total = round2(inv.terms.reduce((a, t) => a + Number(t.amount), 0));
+  const remainingAmount = round2(Object.values(remainingByMethod).reduce((a, v) => a + Math.max(0, v), 0));
+  const paidVsTotal = total > 0 ? round2(Math.min(100, (paidAmount / total) * 100)) : 0;
 
   return {
     id: inv.id,
@@ -55,7 +59,11 @@ export function serializeInvoice(inv: InvoiceWithRelations) {
     branchId: inv.branchId,
     branch: inv.branch,
     note: inv.note ?? null,
+    total,
     advanceAmount: inv.advanceAmount.toNumber(),
+    paidAmount,
+    paidVsTotal,
+    remainingAmount,
     createdAt: inv.createdAt,
     items: inv.items.map((i) => ({
       id: i.id,
@@ -96,7 +104,7 @@ export function serializeInvoice(inv: InvoiceWithRelations) {
     })),
     remainingByMethod,
     fullyPaid,
-    totalEgpPaid,
+    totalEgpPaid: paidAmount,
   };
 }
 
@@ -186,7 +194,7 @@ export async function createInvoice(req: Request, res: Response): Promise<void> 
     }
   }
 
-  const invoice = await prisma.$transaction(async (tx) => {
+  const invoice = await resilientTransaction(async (tx) => {
     // الاستلام يزيد المخزون أولًا حتى تتوفر تغطية دفعات الفضة
     let itemNet: Record<SilverType, number> = {} as never;
     const invoiceItems = items.map((i) => {
@@ -273,7 +281,7 @@ export async function createInvoice(req: Request, res: Response): Promise<void> 
       }
     }
 
-    for (const [typeRaw, grams] of Object.entries(silverOut)) {
+    for (const [typeRaw, grams] of silverOut.entries()) {
       const type = typeRaw as SilverType;
       if (grams > 0) {
         await moveSilver(tx, {
@@ -308,7 +316,9 @@ export async function addInvoicePayments(req: Request, res: Response): Promise<v
   const invoiceId = Number(req.params.invoiceId);
   const { payments } = req.body as { payments: SupplierPaymentInput[] };
 
-  await prisma.$transaction(async (tx) => {
+  await resilientTransaction(async (tx) => {
+    // قفل الصف قبل قراءة المتبقي: يمنع دفعتين متزامنتين على نفس الفاتورة من رؤية نفس المتبقي (سباق السداد الزائد)
+    await tx.$queryRaw`SELECT id FROM supplier_invoices WHERE id = ${invoiceId} FOR UPDATE`;
     const invoice = await tx.supplierInvoice.findUnique({
       where: { id: invoiceId },
       include: { terms: true, advances: true, payments: true, supplier: { select: { name: true } }, branch: { select: { id: true } } },
@@ -442,7 +452,33 @@ export async function deleteInvoice(req: Request, res: Response): Promise<void> 
   const invoice = await prisma.supplierInvoice.findUnique({ where: { id: invoiceId } });
   if (!invoice) throw new AppError(404, 'الفاتورة غير موجودة');
 
-  await prisma.supplierInvoice.delete({ where: { id: invoiceId } }); // Cascade للأسطر والتقسيم والدفعات
+  await resilientTransaction(async (tx) => {
+    // قفل صف الفاتورة: يمنع سدادًا متزامنًا أثناء الحذف (سباق على الأرصدة/المتبقي)
+    await tx.$queryRaw`SELECT id FROM supplier_invoices WHERE id = ${invoiceId} FOR UPDATE`;
+
+    // حركات الفضة التي أحدثتها الفاتورة (استلام فضة/دفعة فضة) — يجب عكس أثرها على الأرصدة
+    const movements = await tx.silverMovement.findMany({
+      where: {
+        docId: invoiceId,
+        reason: { in: ['SUPPLIER_INVOICE_IN', 'SUPPLIER_PAYMENT_OUT'] },
+      },
+    });
+
+    for (const m of movements) {
+      // عكس عكسيًا: ما أضافته الفاتورة يُخصم، وما سددته الفضة يُعاد
+      await moveSilver(tx, {
+        branchId: m.branchId,
+        type: m.type,
+        deltaGrams: -m.deltaGrams.toNumber(),
+        reason: 'MANUAL',
+        userId: req.user!.id,
+        note: `عكس حذف فاتورة مورد #${invoiceId}`,
+      });
+      await tx.silverMovement.delete({ where: { id: m.id } });
+    }
+
+    await tx.supplierInvoice.delete({ where: { id: invoiceId } }); // Cascade للأسطر والتقسيم والدفعات
+  });
 
   getIo().emit('suppliers:updated', {});
   res.json({ message: 'تم حذف الفاتورة نهائيًا' });

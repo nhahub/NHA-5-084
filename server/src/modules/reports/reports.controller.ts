@@ -130,8 +130,8 @@ export async function getRevenueByCategory(req: Request, res: Response): Promise
     }),
   ]);
 
-  // توزيع ربح المبيعات على نوع الفضة (رجالي / حريمي / كسر) حسب itemType
-  type ProfitType = 'MEN' | 'WOMEN' | 'KASR';
+  // توزيع ربح المبيعات على نوع الفضة (رجالي / حريمي / كسر / سبائك) حسب itemType
+  type ProfitType = 'MEN' | 'WOMEN' | 'KASR' | 'BULLION';
   const typeOfItem = (itemType: SilverType | null): ProfitType | null => {
     switch (itemType) {
       case SilverType.MEN:
@@ -140,19 +140,21 @@ export async function getRevenueByCategory(req: Request, res: Response): Promise
         return 'WOMEN';
       case SilverType.SCRAP:
         return 'KASR';
+      case SilverType.BULLION:
+        return 'BULLION';
       default:
-        return null; // BULLION أو عمل ورشة — تُحسب في الإجمالي فقط
+        return null; // عمل ورشة — يُحسب في الإجمالي فقط
     }
   };
 
-  const byType: Record<ProfitType, number> = { MEN: 0, WOMEN: 0, KASR: 0 };
+  const byType: Record<ProfitType, number> = { MEN: 0, WOMEN: 0, KASR: 0, BULLION: 0 };
   const dailyMap = new Map<
     string,
-    { MEN: number; WOMEN: number; KASR: number; total: number }
+    { MEN: number; WOMEN: number; KASR: number; BULLION: number; total: number }
   >();
 
   const bump = (key: string, type: ProfitType | null, profit: number) => {
-    const cur = dailyMap.get(key) ?? { MEN: 0, WOMEN: 0, KASR: 0, total: 0 };
+    const cur = dailyMap.get(key) ?? { MEN: 0, WOMEN: 0, KASR: 0, BULLION: 0, total: 0 };
     cur.total = round2(cur.total + profit);
     if (type) {
       byType[type] = round2(byType[type] + profit);
@@ -433,6 +435,13 @@ export async function getDetailedReport(req: Request, res: Response): Promise<vo
 
   const profitRate = salesMoney > 0 ? round2((profit / salesMoney) * 100) : 0;
 
+  // مدفوعات المورد خلال الفترة (بالمكافئ الجنيهي: EGP + USD/SILVER عبر egpValue)
+  const supplierPaid = round2(
+    invoices.reduce((a, inv) => a + inv.payments.reduce((x, p) => x + p.egpValue.toNumber(), 0), 0),
+  );
+  // الحركات اليدوية (تسويات/تحويلات/تحويل كسر) — تُفلتر مرة واحدة لاستخدام العدّاد والمجموع
+  const manualMvts = silverMvts.filter((m) => !['SALE', 'SALE_RETURN', 'SCRAP_IN', 'DELIVERY_OUT'].includes(m.reason));
+
   res.json({
     range: { from: from ?? null, to: to ?? null },
     silver,
@@ -447,11 +456,11 @@ export async function getDetailedReport(req: Request, res: Response): Promise<vo
       purchasesCount: purchases.length,
       expensesMoney,
       expensesCount: expenses.length,
-      supplierPaid: round2(0),
+      supplierPaid,
       supplierCount: invoices.length,
       supplierSilverGrams: round2(invoices.reduce((a, i) => a + i.items.reduce((x, ii) => x + ii.weightGrams.toNumber(), 0), 0)),
-      manualSilverGrams: round2(silverMvts.filter((m) => !['SALE', 'SALE_RETURN', 'SCRAP_IN', 'DELIVERY_OUT'].includes(m.reason)).reduce((a, m) => a + m.deltaGrams.toNumber(), 0)),
-      manualCount: silverMvts.filter((m) => !['SALE', 'SALE_RETURN', 'SCRAP_IN', 'DELIVERY_OUT'].includes(m.reason)).length,
+      manualSilverGrams: round2(manualMvts.reduce((a, m) => a + m.deltaGrams.toNumber(), 0)),
+      manualCount: manualMvts.length,
       profit,
       profitRate,
       net: round2(salesMoney + deliveriesMoney - purchasesMoney - expensesMoney),

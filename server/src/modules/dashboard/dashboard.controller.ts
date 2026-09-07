@@ -5,6 +5,16 @@ import { AppError } from '../../lib/errors.js';
 import { rangeOf } from '../../lib/dateRange.js';
 import { round2, round3 } from '../../lib/silver.js';
 
+const EXPENSE_LABELS: Record<string, string> = {
+  RENT: 'إيجار',
+  ELECTRICITY: 'كهرباء',
+  WATER: 'مية',
+  CLEANING: 'منظفات',
+  POLISHING: 'أدوات تلميع',
+  DAILY: 'يومية',
+  OTHER: 'أخرى',
+};
+
 interface Activity {
   kind:
     | 'SALE'
@@ -51,7 +61,7 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
   });
 
   if (branchId) {
-    if (!branches.some((b) => b.id === branchId)) throw new AppError(403, 'Ù„Ø§ ØªÙ…Ù„Ùƒ ØµÙ„Ø§Ø­ÙŠØ© Ø§Ù„ÙˆØµÙˆÙ„ Ù„Ù‡Ø°Ø§ Ø§Ù„ÙØ±Ø¹');
+    if (!branches.some((b) => b.id === branchId)) throw new AppError(403, 'لا تملك صلاحية الوصول لهذا الفرع');
     branches = branches.filter((b) => b.id === branchId);
   }
 
@@ -95,8 +105,9 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
     ...(hasRange ? { saleDate: dateRange } : {}),
   };
   const docRange = hasRange ? { createdAt: dateRange } : {};
+  const expenseRange = hasRange ? { occurredAt: dateRange } : {};
 
-  // â”€â”€ ØªØ¬Ù…ÙŠØ¹Ø§Øª Ù…ÙˆØ§Ø²ÙŠØ© â”€â”€
+  // ── تجميعات موازية ──
   const [salesByBranch, expenseByBranch, deliveries, purchases, invoices, movementCount] =
     await Promise.all([
       prisma.sale.groupBy({
@@ -107,11 +118,11 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
       }),
       prisma.expense.groupBy({
         by: ['branchId'],
-        where: { branchId: { in: ids }, ...docRange },
+        where: { branchId: { in: ids }, ...expenseRange },
         _sum: { amount: true },
         _count: true,
       }),
-      // Ø£Ø³Ø·Ø± Ø§Ù„Ù…Ø¨ÙŠØ¹Ø§Øª: Ø±Ø¨Ø­ + Ø¬Ø±Ø§Ù…Ø§Øª Ù„Ø­Ø¸ÙŠØ©
+      // أسطر المبيعات: ربح + جرامات لحظية
       prisma.scrapDelivery.findMany({
         where: { branchId: { in: ids }, ...docRange },
         select: { branchId: true, total: true, profit: true, weightGrams: true, pricePerGram: true, createdAt: true, note: true, id: true },
@@ -158,7 +169,7 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
     r.expensesCount += g._count ?? 0;
   }
 
-  // Ø£Ø³Ø·Ø± Ø§Ù„Ù…Ø¨ÙŠØ¹Ø§Øª Ù„ÙƒÙ„ ÙØ±Ø¹ (Ø±Ø¨Ø­ + Ø¬Ø±Ø§Ù…Ø§Øª) â€” Ø§Ø³ØªØ¹Ù„Ø§Ù… Ù…Ù†ÙØµÙ„ Ø¨Ø¹Ø¯ Ø¥Ø³Ù‚Ø§Ø· Ø§Ù„Ù…Ø­Ø§ÙˆÙ„Ø© Ø£Ø¹Ù„Ø§Ù‡
+  // أسطر المبيعات لكل فرع (ربح + جرامات) — استخدم فروق الأسعار من أسطر البيع
   const lines = await prisma.saleItem.findMany({
     where: { sale: saleWhere, returned: false },
     select: {
@@ -276,7 +287,7 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
   const topItems = [...allTop].sort((a, b) => b.profit - a.profit).slice(0, 8);
   const topSold = [...allTop].sort((a, b) => b.revenue - a.revenue).slice(0, 8);
 
-  // â”€â”€ Ù…ØªÙˆØ³Ø·Ø§Øª Ø¹Ù…Ù„ÙŠØ§Øª Ø§Ù„ÙØ¶Ø© + ØªØ¹Ø§Ù…Ù„Ø§Øª Ø§Ù„Ù…ÙˆØ±Ø¯ÙŠÙ† â”€â”€
+  // ── متوسطات عمليات الفضة + تعاملات الموردين ──
   const silverOps = {
     kasrBuy: {
       grams: round3(kasrBuyGrams),
@@ -334,7 +345,7 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
       if (pay.isAdvance) row.advances += pay.egpValue.toNumber();
     }
   }
-  // Ù…ØªÙˆØ³Ø·Ø§Øª Ø´Ø±Ø§Ø¡ Ø§Ù„Ø±Ø¬Ø§Ù„ÙŠ/Ø§Ù„Ø­Ø±ÙŠÙ…ÙŠ Ù…Ù† ÙÙˆØ§ØªÙŠØ± Ø§Ù„Ù…ÙˆØ±Ø¯ÙŠÙ†
+  // متوسطات شراء الرجالي/الحريمي من فواتير الموردين
   let supMenGrams = 0; let supMenMoney = 0; let supWomenGrams = 0; let supWomenMoney = 0;
   for (const inv of invoices) {
     for (const i of inv.items) {
@@ -371,7 +382,7 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
     }))
     .sort((a, b) => b.weightGrams - a.weightGrams || b.paidEgpValue - a.paidEgpValue);
 
-  // â”€â”€ Ø¢Ø®Ø± Ø§Ù„Ø£Ù†Ø´Ø·Ø© â”€â”€
+  // ── آخر الأنشطة ──
   const [recentSales, recentExpenses, recentDeliveries, recentPurchases, recentInvoices] = await Promise.all([
     prisma.sale.findMany({
       where: { branchId: { in: ids } },
@@ -406,34 +417,34 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
 
   const acts: Activity[] = [];
   for (const s of recentSales)
-    acts.push({ kind: 'SALE', title: `Ø¨ÙŠØ¹Ø© #${s.id}`, branch: s.branch.name, user: s.cashier?.name, money: s.totalAmount.toNumber(), time: s.saleDate.toISOString() });
+    acts.push({ kind: 'SALE', title: `بيعة #${s.id}`, branch: s.branch.name, user: s.cashier?.name, money: s.totalAmount.toNumber(), time: s.saleDate.toISOString() });
   for (const e of recentExpenses)
-    acts.push({ kind: 'EXPENSE', title: `Ù…ØµØ±ÙˆÙ (${e.type})`, branch: e.branch.name, money: -e.amount.toNumber(), time: e.occurredAt.toISOString() });
+    acts.push({ kind: 'EXPENSE', title: `مصروف (${EXPENSE_LABELS[e.type] ?? e.type})`, branch: e.branch.name, money: -e.amount.toNumber(), time: e.occurredAt.toISOString() });
   for (const d of recentDeliveries)
-    acts.push({ kind: 'DELIVERY', title: `ØªØ³Ù„ÙŠÙ… ÙƒØ³Ø± #${d.id}`, branch: d.branch.name, money: d.total.toNumber(), silverDelta: -d.weightGrams.toNumber(), time: d.createdAt.toISOString() });
+    acts.push({ kind: 'DELIVERY', title: `تسليم كسر #${d.id}`, branch: d.branch.name, money: d.total.toNumber(), silverDelta: -d.weightGrams.toNumber(), time: d.createdAt.toISOString() });
   for (const pu of recentPurchases)
-    acts.push({ kind: 'SCRAP_IN', title: `Ø´Ø±Ø§Ø¡ ÙƒØ³Ø± #${pu.id}`, branch: pu.branch.name, money: -pu.total.toNumber(), time: pu.createdAt.toISOString() });
+    acts.push({ kind: 'SCRAP_IN', title: `شراء كسر #${pu.id}`, branch: pu.branch.name, money: -pu.total.toNumber(), time: pu.createdAt.toISOString() });
   for (const inv of recentInvoices)
-    acts.push({ kind: 'SUPPLIER_INVOICE', title: `ÙØ§ØªÙˆØ±Ø© ${inv.supplier.name} #${inv.id}`, branch: inv.branch.name, silverDelta: round3(inv.items.reduce((a, i) => a + i.weightGrams.toNumber(), 0)), time: inv.createdAt.toISOString() });
+    acts.push({ kind: 'SUPPLIER_INVOICE', title: `فاتورة ${inv.supplier.name} #${inv.id}`, branch: inv.branch.name, silverDelta: round3(inv.items.reduce((a, i) => a + i.weightGrams.toNumber(), 0)), time: inv.createdAt.toISOString() });
   acts.sort((a, b) => b.time.localeCompare(a.time));
 
-  // â”€â”€ Ø±Ø¤Ù‰ â”€â”€
+  // ── رؤى ──
   const insights: { type: 'positive' | 'warning' | 'negative' | 'info'; title: string; detail: string }[] = [];
   if (byBranch.length > 0) {
     const bestProfit = [...byBranch].sort((a, b) => b.profit - a.profit)[0];
     insights.push(
       bestProfit.profit >= 0
-        ? { type: 'positive' as const, title: 'Ø£Ù‚ÙˆÙ‰ ÙØ±Ø¹ Ø±Ø¨Ø­Ù‹Ø§', detail: `${bestProfit.name} Ø¨Ø±Ø¨Ø­ ${bestProfit.profit} Ø¬.Ù…` }
-        : { type: 'negative' as const, title: 'Ù†ØªÙŠØ¬Ø© Ø³Ù„Ø¨ÙŠØ©', detail: `Ø£Ø¹Ù„Ù‰ ÙØ±Ø¹ Ø±Ø¨Ø­Ù‹Ø§ Ù‡Ùˆ ${bestProfit.name} Ù„ÙƒÙ†Ù‡ Ø®Ø§Ø³Ø± (${bestProfit.profit} Ø¬.Ù…)` },
+        ? { type: 'positive' as const, title: 'أقوى فرع ربحًا', detail: `${bestProfit.name} بربح ${bestProfit.profit} ج.م` }
+        : { type: 'negative' as const, title: 'نتيجة سلبية', detail: `أعلى فرع ربحًا هو ${bestProfit.name} ولكنه خاسر (${bestProfit.profit} ج.م)` },
     );
     const bestSales = byBranch[0];
     if (bestSales.sales > 0)
-      insights.push({ type: 'positive', title: 'Ø§Ù„Ø£Ø¹Ù„Ù‰ Ù…Ø¨ÙŠØ¹Ø§Øª', detail: `${bestSales.name} Ø¨Ù…Ø¨ÙŠØ¹Ø§Øª ${bestSales.sales} Ø¬.Ù… (${bestSales.salesCount} ÙØ§ØªÙˆØ±Ø©)` });
+      insights.push({ type: 'positive', title: 'الأعلى مبيعات', detail: `${bestSales.name} بمبيعات ${bestSales.sales} ج.م (${bestSales.salesCount} فاتورة)` });
   }
   if (kpis.profit < 0)
-    insights.push({ type: 'negative', title: 'Ø§Ù„Ù†ØªÙŠØ¬Ø© Ø§Ù„Ø¥Ø¬Ù…Ø§Ù„ÙŠØ© Ø®Ø³Ø§Ø±Ø©', detail: `ØµØ§ÙÙŠ Ø§Ù„Ø±Ø¨Ø­ ÙÙŠ Ø§Ù„ÙØªØ±Ø© ${kpis.profit} Ø¬.Ù…` });
+    insights.push({ type: 'negative', title: 'النتيجة الإجمالية خسارة', detail: `صافي الربح في الفترة ${kpis.profit} ج.م` });
   if (kpis.sales > 0 && kpis.expenses / kpis.sales > 0.2)
-    insights.push({ type: 'warning', title: 'Ù…ØµØ±ÙˆÙØ§Øª Ù…Ø±ØªÙØ¹Ø©', detail: `Ø§Ù„Ù…ØµØ±ÙˆÙØ§Øª ØªÙ…Ø«Ù„ ${round2((kpis.expenses / kpis.sales) * 100)}% Ù…Ù† Ø§Ù„Ù…Ø¨ÙŠØ¹Ø§Øª` });
+    insights.push({ type: 'warning', title: 'مصروفات مرتفعة', detail: `المصروفات تمثل ${round2((kpis.expenses / kpis.sales) * 100)}% من المبيعات` });
   if (
     silverOps.kasrBuy.avg != null &&
     silverOps.delivery.avg != null &&
@@ -441,16 +452,43 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
   )
     insights.push({
       type: 'warning',
-      title: 'ØªØ³Ù„ÙŠÙ… Ø§Ù„ÙƒØ³Ø± Ø¨Ø£Ù‚Ù„ Ù…Ù† Ø³Ø¹Ø± Ø§Ù„Ø´Ø±Ø§Ø¡',
-      detail: `Ù…ØªÙˆØ³Ø· Ø§Ù„Ø¨ÙŠØ¹ ${silverOps.delivery.avg} Ø£Ù‚Ù„ Ù…Ù† Ø§Ù„Ø´Ø±Ø§Ø¡ ${silverOps.kasrBuy.avg} â€” Ø®Ø³Ø§Ø±Ø© ÙÙŠ Ø§Ù„ÙƒØ³Ø±`,
+      title: 'تسليم الكسر بأقل من سعر الشراء',
+      detail: `متوسط البيع ${silverOps.delivery.avg} أقل من الشراء ${silverOps.kasrBuy.avg} — خسارة في الكسر`,
     });
   if (topItems[0])
-    insights.push({ type: 'positive', title: 'Ø§Ù„Ø£ÙƒØ«Ø± Ø±Ø¨Ø­Ù‹Ø§', detail: `${topItems[0].name} Ø¨Ø±Ø¨Ø­ ${topItems[0].profit} Ø¬.Ù…` });
+    insights.push({ type: 'positive', title: 'الأكثر ربحًا', detail: `${topItems[0].name} بربح ${topItems[0].profit} ج.م` });
+
+  const stocks = await prisma.silverStock.findMany({
+    where: { branchId: { in: ids } },
+    select: { branchId: true, type: true, currentGrams: true },
+  });
+  const silverByBranch = new Map<number, { men: number; women: number; kasr: number; bullion: number; total: number }>();
+  for (const st of stocks) {
+    const o = silverByBranch.get(st.branchId) ?? { men: 0, women: 0, kasr: 0, bullion: 0, total: 0 };
+    const key = st.type === 'SCRAP' ? 'kasr' : (st.type.toLowerCase() as 'men' | 'women' | 'bullion');
+    o[key] += st.currentGrams.toNumber();
+    silverByBranch.set(st.branchId, o);
+  }
+  const withSilver = byBranch.map((b) => {
+    const s = silverByBranch.get(b.id);
+    if (!s)
+      return { ...b, silver: { men: 0, women: 0, kasr: 0, bullion: 0, total: 0 } };
+    return {
+      ...b,
+      silver: {
+        men: round3(s.men),
+        women: round3(s.women),
+        kasr: round3(s.kasr),
+        bullion: round3(s.bullion),
+        total: round3(s.men + s.women + s.kasr + s.bullion),
+      },
+    };
+  });
 
   res.json({
     range: { from: from ?? null, to: to ?? null },
     kpis,
-    byBranch,
+    byBranch: withSilver,
     topItems,
     topSold,
     silverOps,
@@ -459,7 +497,7 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
     insights: insights.slice(0, 6),
   });
 
-  // Ù…Ø³Ø§Ø¹Ø¯ Ù…Ø­Ù„ÙŠ Ù„ØªØ³Ù…ÙŠØ© Ø§Ù„Ø£Ø³Ø·Ø±
+  // مساعد محلي لتسمية الأسطر
   async function resolveLineNames(
     ls: Array<{ categoryId: number | null; itemName: string; sale: { branchId: number } }>,
   ): Promise<Array<{ key: string; categoryId: number | null; name: string }>> {
@@ -470,13 +508,13 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
     const names = new Map(cats.map((c) => [c.id, c.name]));
     return ls.map((l) =>
       l.categoryId != null
-        ? { key: `c${l.categoryId}`, categoryId: l.categoryId, name: names.get(l.categoryId) ?? `ØµÙ†Ù #${l.categoryId}` }
+        ? { key: `c${l.categoryId}`, categoryId: l.categoryId, name: names.get(l.categoryId) ?? `قطعة #${l.categoryId}` }
         : { key: `n:${l.itemName}`, categoryId: null, name: l.itemName },
     );
   }
 }
 
-// Ø§ØªØ¬Ø§Ù‡ Ø§Ù„Ù…Ø¨ÙŠØ¹Ø§Øª Ø¹Ø¨Ø± Ø§Ù„Ø²Ù…Ù† â€” Ø³Ù„Ø³Ù„Ø© ÙƒØ§Ù…Ù„Ø© Ø¨Ù„Ø§ ÙØ¬ÙˆØ§Øª
+// اتجاه المبيعات عبر الزمن — سلسلة كاملة بدون تجميع
 export async function getSalesTrend(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.query.branchId) || undefined;
   const granularity = (req.query.granularity as 'year' | 'month' | 'day') || 'month';
@@ -487,7 +525,7 @@ export async function getSalesTrend(req: Request, res: Response): Promise<void> 
     select: { id: true },
   });
   if (branchId) {
-    if (!branches.some((b) => b.id === branchId)) throw new AppError(403, 'Ù„Ø§ ØªÙ…Ù„Ùƒ ØµÙ„Ø§Ø­ÙŠØ© Ø§Ù„ÙˆØµÙˆÙ„ Ù„Ù‡Ø°Ø§ Ø§Ù„ÙØ±Ø¹');
+    if (!branches.some((b) => b.id === branchId)) throw new AppError(403, 'لا تملك صلاحية الوصول لهذا الفرع');
     branches = branches.filter((b) => b.id === branchId);
   }
   if (branches.length === 0) {

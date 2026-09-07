@@ -7,7 +7,7 @@ import { extractBearerToken } from '../modules/auth/auth.controller.js';
 
 export interface AuthUser {
   id: number;
-  phone: string;
+  name: string;
   role: Role;
 }
 
@@ -25,12 +25,20 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
     const token = extractBearerToken(req);
     if (!token) throw new AppError(401, 'التسجيل مطلوب');
 
-    const payload = verifyAccessToken(token);
+    let payload;
+    try {
+      payload = verifyAccessToken(token);
+    } catch {
+      // JsonWebTokenError/TokenExpiredError/NotBeforeError → جلسة منتهية أو توكن مشوّه، وليس خطأ خادم
+      throw new AppError(401, 'انتهت الجلسة أو التوكن غير صالح');
+    }
 
     const user = await prisma.user.findUnique({ where: { id: Number(payload.sub) } });
     if (!user) throw new AppError(401, 'المستخدم غير موجود');
+    if (payload.ver !== user.tokenVersion) throw new AppError(401, 'انتهت الجلسة — سجّل الدخول من جديد');
+    if (user.isActive === false) throw new AppError(403, 'هذا الحساب محظور');
 
-    req.user = { id: user.id, phone: user.phone, role: user.role };
+    req.user = { id: user.id, name: user.name, role: user.role };
     next();
   } catch (err) {
     next(err);

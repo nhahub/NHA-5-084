@@ -51,6 +51,7 @@ model BullionType {
 
   branchBullions BranchBullion[]
   bullionLines   BullionLine[]
+  bullionPurchases BullionPurchase[] @relation("TypeBullionPurchases")
 
   @@map("bullion_types")
 }
@@ -115,6 +116,7 @@ model Branch {
   scrapDeliveries   ScrapDelivery[]   @relation("BranchScrapDeliveries")
   supplierInvoices  SupplierInvoice[] @relation("BranchSupplierInvoices")
   bullions          BranchBullion[]   @relation("BranchBullions")
+  bullionPurchases  BullionPurchase[] @relation("BranchBullionPurchases")
   transfersOut      SilverTransfer[]  @relation("TransfersOut")
   transfersIn       SilverTransfer[]  @relation("TransfersIn")
   conversions       SilverConversion[]
@@ -130,17 +132,34 @@ model User {
   role         Role      @default(ADMIN)
   branchId     Int?      @map("branch_id")
   isActive     Boolean   @default(true) @map("is_active")
+  tokenVersion Int       @default(0) @map("token_version")
   createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
   updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
 
+  sessions             Session[]
   branch Branch? @relation("BranchUsers", fields: [branchId], references: [id], onDelete: SetNull)
   sales  Sale[]  @relation("SalesCashier")
   movements SilverMovement[]
   expenses Expense[] @relation("UserExpenses")
   scrapPurchases ScrapPurchase[] @relation("UserScrapPurchases")
   scrapDeliveries ScrapDelivery[] @relation("UserScrapDeliveries")
+  bullionPurchases BullionPurchase[] @relation("UserBullionPurchases")
 
   @@map("users")
+}
+
+// جلسة جهاز: كل دخول = سطر يمثل جهازًا مستقلًا بمعرّف (jti) داخل توكن التحديث.
+// logout يحذف الجلسة الحالية فقط — لا يُبطل جلسات الأجهزة الأخرى.
+model Session {
+  id         String   @id @db.VarChar(64)
+  userId     Int
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  expiresAt  DateTime @map("expires_at") @db.Timestamp(6)
+  lastUsedAt DateTime @updatedAt @map("last_used_at") @db.Timestamp(6)
+
+  @@index([userId])
+  @@map("sessions")
 }
 
 model Supplier {
@@ -544,6 +563,27 @@ model SupplierInvoiceAdvance {
 // BULLIONS — مخزون سبائك بالمصنّع؛ الرصيد المحيَّف يُحسب ولا يُخزَّن
 // ============================================================
 
+// سجل شراء السبائك — أساس تكلفة بيعها (الربح = المحيَّف × متوسط سعر شراء الجرام)
+model BullionPurchase {
+  id               Int      @id @default(autoincrement())
+  branchId         Int      @map("branch_id")
+  bullionTypeId    Int?     @map("bullion_type_id")
+  weightPerBullion Decimal  @map("weight_per_bullion") @db.Decimal(14, 4)
+  count            Int
+  originalGrams    Decimal  @map("original_grams") @db.Decimal(14, 4)
+  costPerGram      Decimal  @map("cost_per_gram") @db.Decimal(14, 2)
+  purchasedAt      DateTime @default(now()) @map("purchased_at") @db.Timestamp(6)
+  userId           Int?     @map("user_id")
+
+  branch     Branch      @relation("BranchBullionPurchases", fields: [branchId], references: [id], onDelete: Cascade)
+  bullionType BullionType? @relation("TypeBullionPurchases", fields: [bullionTypeId], references: [id], onDelete: SetNull)
+  user       User?       @relation("UserBullionPurchases", fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([branchId, purchasedAt])
+  @@index([branchId, bullionTypeId])
+  @@map("bullion_purchases")
+}
+
 model BranchBullion {
   id              Int       @id @default(autoincrement())
   branchId        Int       @map("branch_id")
@@ -606,24 +646,23 @@ model SilverConversion {
 }
 
 // ============================================================
-// CUSTOMERS & SETTINGS
+// AUDIT LOG — سجل التدقيق للعمليات عالية القيمة
+// (دخول/خروج، مستخدمون، فروع) — بلا FK حتى ينجو من حذف المستخدم
 // ============================================================
 
-model Customer {
-  id        Int      @id @default(autoincrement())
-  name      String   @db.VarChar(100)
-  phone     String   @db.VarChar(30)
+model AuditLog {
+  id        BigInt   @id @default(autoincrement())
+  actorId   Int?     @map("actor_id")
+  actorName String?  @db.VarChar(100) @map("actor_name")
+  action    String   @db.VarChar(50)
+  entity    String?  @db.VarChar(50)
+  entityId  Int?     @map("entity_id")
+  detail    Json?
+  ip        String?  @db.VarChar(45)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamp(6)
-  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
 
-  @@map("customers")
-}
-
-model SystemSetting {
-  key       String   @unique @db.VarChar(100)
-  value     String   @db.Text
-  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
-  updatedBy Int?     @map("updated_by")
-
-  @@map("system_settings")
+  @@index([action, createdAt])
+  @@index([actorId, createdAt])
+  @@index([entity, entityId])
+  @@map("audit_logs")
 }

@@ -52,6 +52,12 @@ export async function moveSilver(
   const delta = round4(deltaGrams);
   if (delta === 0) return;
 
+  // قاعدة معمارية مركزية: السبائك تُدار في مخزون السبائك (branch_bullions) فقط —
+  // أي محاولة لتمرير BULLION عبر أرصدة الفضة (silver_stocks) رفض صريح.
+  if (type === SilverType.BULLION) {
+    throw new AppError(400, 'لا يمكن تمرير السبائك عبر رصيد الفضة — سبائك تُدار في مخزون السبائك فقط');
+  }
+
   if (delta < 0) {
     const out = Math.abs(delta);
     // guarded atomic decrement — يفشل إن لم يكفِ الرصيد لحظة التنفيذ
@@ -100,11 +106,27 @@ export async function moveSilver(
  * متوسط سعر شراء الجرام للفرع حسب النوع:
  * - MEN / WOMEN ← أسطر فواتير الموردين (price ÷ weight)
  * - SCRAP       ← مشتريات الكسر (price ÷ refinedWeight)
- * - BULLION     ← يعكس متوسط الكسر
+ * - BULLION     ← سجلات شراء السبائك (price ÷ الوزن المحيَّف)؛ فإن خلت، يعكس متوسط الكسر
  */
 export async function getAvgCostByType(tx: Tx, branchId: number, type: SilverType): Promise<number> {
   let effective = type;
-  if (type === SilverType.BULLION) effective = SilverType.SCRAP;
+
+  // السبائك: متوسط سعر شراء السبائك المُسجَّل (الوزن المرجّح) — عند عدم وجود سجل، يُستخدم متوسط الكسر
+  if (type === SilverType.BULLION) {
+    const purchases = await tx.bullionPurchase.findMany({
+      where: { branchId },
+      select: { originalGrams: true, costPerGram: true },
+    });
+    let priceSum = 0;
+    let refinedSum = 0;
+    for (const p of purchases) {
+      const original = p.originalGrams.toNumber();
+      priceSum += original * p.costPerGram.toNumber();
+      refinedSum += refineBullion(original);
+    }
+    if (refinedSum > 0) return priceSum / refinedSum;
+    effective = SilverType.SCRAP;
+  }
 
   if (effective === SilverType.SCRAP) {
     const agg = await tx.scrapPurchaseItem.aggregate({

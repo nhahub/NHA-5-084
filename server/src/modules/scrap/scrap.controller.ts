@@ -1,4 +1,4 @@
-﻿import type { Request, Response } from 'express';
+import type { Request, Response } from 'express';
 import { Prisma, SilverType } from '@prisma/client';
 import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
@@ -46,13 +46,13 @@ export function serializeScrapPurchase(p: PurchaseWithRelations) {
 
 export async function createScrapPurchase(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
-  const { items, payments, note } = req.body as CreateScrapPurchaseInput;
+  const { items, payments, note, total: manualTotal = 0 } = req.body as CreateScrapPurchaseInput;
 
   const branch = await prisma.branch.findUnique({ where: { id: branchId } });
   if (!branch) throw new AppError(404, 'Ø§Ù„ÙØ±Ø¹ ØºÙŠØ± Ù…ÙˆØ¬ÙˆØ¯');
 
   // Ø§Ù„ØªØ­ÙŠÙŠÙ ÙˆØ§Ù„Ø³Ø¹Ø± ÙŠÙØ­Ø³Ø¨ Ø¹Ù„Ù‰ Ø§Ù„ÙˆØ²Ù† Ø§Ù„Ù…Ø­ÙŠÙŽÙ‘Ù
-  let total = 0;
+  let itemSum = 0;
   let totalRefined = 0;
   const normalized = items.map((it) => {
     const raw = round3(Number(it.rawWeightGrams));
@@ -61,7 +61,7 @@ export async function createScrapPurchase(req: Request, res: Response): Promise<
     const refined = refineWeight(raw, carat);
     const ppg = round2(Number(it.pricePerGram));
     const price = round2(refined * ppg);
-    total += price;
+    itemSum += price;
     totalRefined += refined;
     return {
       name: it.name ?? null,
@@ -72,7 +72,7 @@ export async function createScrapPurchase(req: Request, res: Response): Promise<
       price: new Prisma.Decimal(price),
     };
   });
-  total = round2(total);
+  const total = round2(Number(manualTotal) > 0 ? Number(manualTotal) : itemSum);
   totalRefined = round3(totalRefined);
 
   const paidSum = round2(payments.reduce((a, p) => a + Number(p.amount), 0));
@@ -224,20 +224,22 @@ export async function avgCostByType(req: Request, res: Response): Promise<void> 
   res.json({ avgCostPerGram: round2(avg) });
 }
 
-// متوسطات تكلفة شراء الفضة حسب النوع (رجالي / حريمي / كسر) — تُستخدم لعرض الربح المتوقع أثناء البيع
+// متوسطات تكلفة شراء الفضة حسب النوع (رجالي / حريمي / كسر / سبائك) — تُستخدم لعرض الربح المتوقع أثناء البيع
 export async function avgCostsByCategory(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
 
-  const [men, women, scrap] = await prisma.$transaction(async (tx) => [
+  const [men, women, scrap, bullion] = await prisma.$transaction(async (tx) => [
     await getAvgCostByType(tx, branchId, SilverType.MEN),
     await getAvgCostByType(tx, branchId, SilverType.WOMEN),
     await getAvgCostByType(tx, branchId, SilverType.SCRAP),
+    await getAvgCostByType(tx, branchId, SilverType.BULLION),
   ]);
 
   res.json({
     men: round2(men),
     women: round2(women),
     kasr: round2(scrap),
+    bullion: round2(bullion),
     combined: round2(men > 0 && women > 0 ? (men + women) / 2 : men > 0 ? men : women),
   });
 }

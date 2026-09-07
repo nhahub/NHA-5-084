@@ -1,1 +1,0 @@
-ALTER TABLE `suppliers` MODIFY `phone` VARCHAR(30) NULL;

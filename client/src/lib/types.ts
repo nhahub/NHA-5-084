@@ -93,11 +93,10 @@ export interface DashboardBranchRow {
 }
 
 export interface DashboardTopItem {
-  id: number
+  categoryId: number | null
   name: string
-  type: CategoryType
   count: number
-  sales: number
+  revenue: number
   profit: number
   grams: number
 }
@@ -130,11 +129,13 @@ export interface DashboardActivity {
     | 'SALE'
     | 'RESERVATION'
     | 'DELIVERY'
+    | 'SCRAP_IN'
     | 'PURCHASE'
     | 'EXPENSE'
     | 'SUPPLIER_INVOICE'
     | 'SUPPLIER_PAYMENT'
     | 'MANUAL_SILVER'
+    | 'RETURN'
   title: string
   branch: string
   user?: string
@@ -348,7 +349,7 @@ export interface ReportSummary {
   net: number
 }
 
-export type ProfitType = 'MEN' | 'WOMEN' | 'KASR'
+export type ProfitType = 'MEN' | 'WOMEN' | 'KASR' | 'BULLION'
 
 export interface ProfitReport {
   totalProfit: number

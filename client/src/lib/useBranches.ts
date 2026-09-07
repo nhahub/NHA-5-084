@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from './api'
+import { EVENTS } from './events'
 import { getSocket } from './socket'
 import type { Branch } from './types'
+
+type StockEvent = { branchId: number; type: 'MEN' | 'WOMEN' | 'SCRAP'; currentGrams: number }
+
+function patchSilver(b: Branch, e: StockEvent): Branch {
+  if (!b.silver) return b
+  const key = e.type === 'MEN' ? 'menGrams' : e.type === 'WOMEN' ? 'womenGrams' : 'kasrGrams'
+  return { ...b, silver: { ...b.silver, [key]: e.currentGrams } }
+}
 
 export function useBranches() {
   const [branches, setBranches] = useState<Branch[]>([])
@@ -26,14 +35,9 @@ export function useBranches() {
 
   useEffect(() => {
     const s = getSocket()
-    const onSilver = (p: { branchId: number; silver: Branch['silver']; avgSilverPrice?: number | null }) => {
-      setBranches((prev) =>
-        prev.map((b) =>
-          b.id === p.branchId
-            ? { ...b, silver: p.silver, avgSilverPrice: p.avgSilverPrice ?? b.avgSilverPrice }
-            : b,
-        ),
-      )
+    const onSilver = (p: StockEvent | { branchId: number; stock: StockEvent }) => {
+      const ev = 'stock' in p ? p.stock : p
+      setBranches((prev) => prev.map((b) => (b.id === ev.branchId ? patchSilver(b, ev) : b)))
     }
     const onBranchCreated = (b: Branch) =>
       setBranches((prev) => (prev.some((x) => x.id === b.id) ? prev : [...prev, b]))
@@ -42,17 +46,17 @@ export function useBranches() {
     const onBranchDeleted = (p: { id: number }) =>
       setBranches((prev) => prev.filter((x) => x.id !== p.id))
 
-    s.on('silver:updated', onSilver)
-    s.on('branch:created', onBranchCreated)
-    s.on('branch:updated', onBranchUpdated)
-    s.on('branch:deleted', onBranchDeleted)
-    s.on('user:updated', refresh)
+    s.on(EVENTS.SILVER_STOCK_UPDATED, onSilver)
+    s.on(EVENTS.BRANCH_CREATED, onBranchCreated)
+    s.on(EVENTS.BRANCH_UPDATED, onBranchUpdated)
+    s.on(EVENTS.BRANCH_DELETED, onBranchDeleted)
+    s.on(EVENTS.USER_UPDATED, refresh)
     return () => {
-      s.off('silver:updated', onSilver)
-      s.off('branch:created', onBranchCreated)
-      s.off('branch:updated', onBranchUpdated)
-      s.off('branch:deleted', onBranchDeleted)
-      s.off('user:updated', refresh)
+      s.off(EVENTS.SILVER_STOCK_UPDATED, onSilver)
+      s.off(EVENTS.BRANCH_CREATED, onBranchCreated)
+      s.off(EVENTS.BRANCH_UPDATED, onBranchUpdated)
+      s.off(EVENTS.BRANCH_DELETED, onBranchDeleted)
+      s.off(EVENTS.USER_UPDATED, refresh)
     }
   }, [refresh])
 

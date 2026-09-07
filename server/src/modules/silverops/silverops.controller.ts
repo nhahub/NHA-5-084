@@ -144,12 +144,12 @@ export async function manualAdjust(req: Request, res: Response): Promise<void> {
     throw new AppError(400, 'سعر الجرام يجب أن يكون أكبر من صفر');
   }
 
-  const stock = await prisma.silverStock.findUnique({
-    where: { branchId_type: { branchId, type: type as SilverType } },
-  });
-  if (!stock) throw new AppError(404, 'رصيد الفضة غير موجود لهذا النوع');
-
   const updated = await prisma.$transaction(async (tx) => {
+    const stock = await tx.silverStock.findUnique({
+      where: { branchId_type: { branchId, type: type as SilverType } },
+    });
+    if (!stock) throw new AppError(404, 'رصيد الفضة غير موجود لهذا النوع');
+
     await moveSilver(tx, {
       branchId,
       type: type as SilverType,

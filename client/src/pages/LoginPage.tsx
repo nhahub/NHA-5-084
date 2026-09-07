@@ -82,7 +82,6 @@ export default function LoginPage() {
                   id="phone"
                   dir="ltr"
                   className="h-11 rounded-xl bg-background pr-9 text-foreground placeholder:text-muted-foreground focus-visible:ring-primary/40"
-                  placeholder="01000000000"
                   value={phone}
                   onChange={(e) => setPhone(normalizeDigits(e.target.value))}
                   autoComplete="username"
@@ -102,7 +101,6 @@ export default function LoginPage() {
                   dir="ltr"
                   className="h-11 rounded-xl bg-background pl-9 pr-9 text-foreground placeholder:text-muted-foreground focus-visible:ring-primary/40"
                   type={showPassword ? 'text' : 'password'}
-                  placeholder="••••••••"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   autoComplete="current-password"
@@ -128,10 +126,6 @@ export default function LoginPage() {
               {loading && <Loader2 className="h-4 w-4 animate-spin" />}
               {loading ? 'جارٍ تسجيل الدخول...' : 'تسجيل الدخول'}
             </Button>
-
-            <p className="text-center text-xs text-muted-foreground">
-              الأدمن الافتراضي: 01000000000 / Admin@123
-            </p>
           </form>
         </div>
       </motion.div>

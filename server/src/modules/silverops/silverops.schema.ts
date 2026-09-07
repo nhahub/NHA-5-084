@@ -5,7 +5,7 @@ export const transferSchema = z.object({
   lines: z
     .array(
       z.object({
-        type: z.enum(['MEN', 'WOMEN', 'SCRAP', 'BULLION']),
+        type: z.enum(['MEN', 'WOMEN', 'SCRAP']),
         grams: z.number().positive('الوزن مطلوب'),
       }),
     )
@@ -15,13 +15,13 @@ export const transferSchema = z.object({
 
 export const conversionSchema = z.object({
   gramsIn: z.number().positive('وزن الكسر مطلوب'),
-  toType: z.enum(['MEN', 'WOMEN', 'BULLION']),
+  toType: z.enum(['MEN', 'WOMEN']),
   pricePerGramTarget: z.number().positive('سعر جرام التحويل مطلوب'),
   note: z.string().max(255).optional(),
 });
 
 export const manualAdjustSchema = z.object({
-  type: z.enum(['MEN', 'WOMEN', 'SCRAP', 'BULLION']),
+  type: z.enum(['MEN', 'WOMEN', 'SCRAP']),
   deltaGrams: z.number().refine((v) => v !== 0, 'القيمة لا يمكن أن تكون صفرًا'),
   pricePerGram: z.number().positive().optional(),
   note: z.string().max(255).optional(),

@@ -6,6 +6,7 @@ export function isAllowedOrigin(origin: string | undefined): boolean {
     .map((s) => s.trim())
     .filter(Boolean);
   if (exact.includes(origin)) return true;
-  if (/^https?:\/\/[^/]+:5173$/.test(origin)) return true;
+  // تساهل التطوير فقط — يتوقف فورًا في الإنتاج (القائمة CLIENT_ORIGIN هي الحكم الوحيد)
+  if (env.NODE_ENV !== 'production' && /^https?:\/\/[^/]+:5173$/.test(origin)) return true;
   return false;
 }

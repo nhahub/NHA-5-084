@@ -50,15 +50,19 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 
-function fmt(n: number): string {
+function fmt(n: number | null | undefined): string {
+  const v = Number(n)
+  if (!Number.isFinite(v)) return '٠'
   return (
-    Math.round((n + Math.abs(n) * 1e-12) * 100) / 100
+    Math.round((v + Math.abs(v) * 1e-12) * 100) / 100
   ).toLocaleString('ar-EG', { maximumFractionDigits: 2 })
 }
 
-function fmt3(n: number): string {
+function fmt3(n: number | null | undefined): string {
+  const v = Number(n)
+  if (!Number.isFinite(v)) return '٠'
   return (
-    Math.round((n + Math.abs(n) * 1e-12) * 1000) / 1000
+    Math.round((v + Math.abs(v) * 1e-12) * 1000) / 1000
   ).toLocaleString('ar-EG', { maximumFractionDigits: 3 })
 }
 

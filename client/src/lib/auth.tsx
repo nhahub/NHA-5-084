@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { api, onAuthExpired } from './api'
-import { clearTokens, getAccessToken, saveTokens } from './token'
+import { clearTokens, getAccessToken, getRefreshToken, saveTokens } from './token'
 import { connectSocket, disconnectSocket } from './socket'
 import type { User } from './types'
 
@@ -64,7 +64,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   async function logout() {
     try {
-      await api.post('/auth/logout')
+      await api.post('/auth/logout', { refreshToken: getRefreshToken() ?? undefined })
     } catch {
       /* ignore */
     }

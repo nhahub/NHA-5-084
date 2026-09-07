@@ -7,7 +7,6 @@ import { isAllowedOrigin } from '../config/origins.js';
 
 export interface SocketUser {
   id: number;
-  phone: string;
   role: Role;
 }
 
@@ -28,13 +27,19 @@ export function initSocket(httpServer: HttpServer): SocketServer {
       if (!user) {
         return next(new Error('unauthorized'));
       }
+      if (user.isActive === false) {
+        return next(new Error('unauthorized'));
+      }
+      if (payload.ver !== user.tokenVersion) {
+        return next(new Error('unauthorized'));
+      }
 
       // For new schema: user has branchId, admins get all branches
       const branchIds: number[] = user.role === 'ADMIN'
         ? (await prisma.branch.findMany({ select: { id: true } })).map(b => b.id)
         : user.branchId ? [user.branchId] : [];
 
-      socket.data.user = { id: user.id, phone: user.phone, role: user.role } satisfies SocketUser;
+      socket.data.user = { id: user.id, role: user.role } satisfies SocketUser;
       socket.data.branchIds = branchIds;
       next();
     } catch {

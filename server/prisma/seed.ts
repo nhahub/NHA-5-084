@@ -58,12 +58,13 @@ const categoriesBySlug: Record<string, Array<{ name: string; soldByWeight: boole
 };
 
 const bullionsData = [
-  { manufacturer: 'مصنع الصفا', weightPerBullion: 50, count: 10 },
-  { manufacturer: 'دار الفضة', weightPerBullion: 31.1, count: 20 },
+  { name: 'مصنع الصفا', weightPerBullion: 50, count: 10 },
+  { name: 'دار الفضة', weightPerBullion: 31.1, count: 20 },
 ];
 
-const adminPhone = '01000000000';
-const adminPassword = 'Admin@123';
+const adminPhone = process.env.ADMIN_PHONE ?? '01294987710';
+const adminPassword = process.env.ADMIN_INITIAL_PASSWORD ?? 'Admin@123';
+const isProduction = process.env.NODE_ENV === 'production';
 
 async function main() {
   console.log('🌱 Seeding database...');
@@ -94,10 +95,15 @@ async function main() {
   // Bullions @ main branch
   const mainBranchId = branchMap['مول الهانوفيل'];
   for (const bl of bullionsData) {
+    const bt = await prisma.bullionType.upsert({
+      where: { name: bl.name },
+      update: {},
+      create: { name: bl.name },
+    });
     await prisma.branchBullion.upsert({
-      where: { branchId_manufacturer_weightPerBullion: { branchId: mainBranchId, manufacturer: bl.manufacturer, weightPerBullion: bl.weightPerBullion } },
+      where: { branchId_bullionTypeId_weightPerBullion: { branchId: mainBranchId, bullionTypeId: bt.id, weightPerBullion: bl.weightPerBullion } },
       update: { count: bl.count },
-      create: { ...bl, branchId: mainBranchId },
+      create: { branchId: mainBranchId, bullionTypeId: bt.id, weightPerBullion: bl.weightPerBullion, count: bl.count },
     });
   }
   console.log(`  bullions: ${bullionsData.length}`);
@@ -145,20 +151,44 @@ async function main() {
     update: { passwordHash, name: 'مدير النظام', role: Role.ADMIN, branchId: mainBranchId },
     create: { phone: adminPhone, passwordHash, name: 'مدير النظام', role: Role.ADMIN, branchId: mainBranchId },
   });
-  console.log(`  admin: ${adminPhone} / ${adminPassword}`);
-
-  // Cashiers for other branches
-  for (const [name, bid] of Object.entries(branchMap)) {
-    if (bid === mainBranchId) continue;
-    const phone = `01100000${bid.toString().padStart(2, '0')}`;
-    const pwHash = await bcrypt.hash('Cashier@123', 12);
-    await prisma.user.upsert({
-      where: { phone },
-      update: { passwordHash: pwHash, name: `كاشير ${name}`, role: Role.CASHIER, branchId: bid },
-      create: { phone, passwordHash: pwHash, name: `كاشير ${name}`, role: Role.CASHIER, branchId: bid },
-    });
+  // في الإنتاج لا تُطبع كلمة المرور إطلاقًا
+  if (isProduction) {
+    console.log(`  admin: ${adminPhone} (كلمة المرور من ADMIN_INITIAL_PASSWORD)`);
+  } else {
+    console.log(`  admin: ${adminPhone} / ${adminPassword}`);
   }
-  console.log('✅ Seed complete');
+
+  // في الإنتاج يُنشأ الأدمن الرئيسي فقط — باقي الحسابات تُنشأ عبر واجهة المستخدمين (أكثر أمانًا)
+  if (isProduction) {
+    console.log('  (إنتاج) تم تخطي حسابات الأدمن الإضافية والكاشير الافتراضية');
+  } else {
+    // Two extra admins for live/broadcast testing
+    const liveAdmins = [
+      { phone: '01060000001', name: 'أدمن مباشر 1' },
+      { phone: '01060000002', name: 'أدمن مباشر 2' },
+    ];
+    for (const a of liveAdmins) {
+      await prisma.user.upsert({
+        where: { phone: a.phone },
+        update: { passwordHash, name: a.name, role: Role.ADMIN, branchId: mainBranchId, isActive: true },
+        create: { phone: a.phone, passwordHash, name: a.name, role: Role.ADMIN, branchId: mainBranchId },
+      });
+      console.log(`  admin: ${a.phone} / ${adminPassword}`);
+    }
+
+    // Cashiers for other branches
+    for (const [name, bid] of Object.entries(branchMap)) {
+      if (bid === mainBranchId) continue;
+      const phone = `01100000${bid.toString().padStart(2, '0')}`;
+      const pwHash = await bcrypt.hash('Cashier@123', 12);
+      await prisma.user.upsert({
+        where: { phone },
+        update: { passwordHash: pwHash, name: `كاشير ${name}`, role: Role.CASHIER, branchId: bid },
+        create: { phone, passwordHash: pwHash, name: `كاشير ${name}`, role: Role.CASHIER, branchId: bid },
+      });
+    }
+    console.log('✅ Seed complete');
+  }
 }
 
 const suppliersSeed = [
