@@ -40,10 +40,26 @@ if (!exists(path.join(serverDir, 'dist', 'index.js'))) {
   if (r.status !== 0) process.exit(r.status ?? 1);
 }
 
-// 3) تشغيل الخادم في نفس العملية — يتولى بنفسه: initDb + إنشاء server + Socket.IO + app.listen.
-//    (الواجهة إن لم تكن مبنية تُبنى في الخلفية داخل server/src/app.ts دون تعطيل الاستماع.)
-log('تشغيل الخادم (نفس العملية) ...');
-import(pathToFileURL(path.join(serverDir, 'dist', 'index.js')).href).catch((err) => {
-  console.error('[boot] فشل تشغيل الخادم:', err);
-  process.exit(1);
-});
+// 3) تشغيل الخادم داخل نفس العملية، مع استدعاء server.listen(...) من ملف الدخول نفسه —
+//    فمزوّد الاستضافة (Hostinger) يتحقق من أن عملية الدخول تستدعي listen() خلال ~3 ثوانٍ
+//    ولا يقبل حلولًا غير مباشرة (subprocess أو استيراد يؤدي إليه لاحقًا).
+//    تهيئة قاعدة البيانات تجري في الخلفية فور بدء الاستماع (لا تحجب ظهور listen).
+log('تشغيل الخادم (مدخل v3 — استماع مباشر) ...');
+import(pathToFileURL(path.join(serverDir, 'dist', 'hostinger.js')).href)
+  .then((m) => {
+    const port = Number(process.env.PORT) || 4000;
+    const server = m.createHttpServer();
+    process.on('SIGINT', () => m.shutdown(server, 'SIGINT'));
+    process.on('SIGTERM', () => m.shutdown(server, 'SIGTERM'));
+    server.listen(port, () => {
+      console.log(`🚀 API running on http://localhost:${port}`);
+      console.log('🔌 Socket.IO ready');
+    });
+    m.bootstrap()
+      .then(() => console.log('🗄️  initDb تمت — الجداول والبذر جاهزان'))
+      .catch((e) => console.error('[boot] initDb failure:', e?.message ?? e));
+  })
+  .catch((err) => {
+    console.error('[boot] فشل تحميل وحدة الخادم:', err);
+    process.exit(1);
+  });
