@@ -3,6 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import rateLimit from 'express-rate-limit';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +24,33 @@ const apiLimiter = rateLimit({
   legacyHeaders: false,
   message: { message: 'عدد كبير من المحاولات — حاول لاحقًا' },
 });
+
+// يبني الواجهة (vite build) في الخلفية — يُستدعى فقط عند تفعيل CLIENT_DIST مع غياب dist جاهز.
+function buildClientBackground(serverRoot: string) {
+  try {
+    const clientDir = [path.resolve(serverRoot, '../client'), path.resolve(serverRoot, 'client')].find(
+      (c) =>
+        fs.existsSync(path.join(c, 'package.json')) &&
+        fs.existsSync(path.join(c, 'node_modules', 'vite', 'bin', 'vite.js')),
+    );
+    if (!clientDir) {
+      console.warn('⚠️ مجلد client الكامل (مع vite) غير موجود — لا يمكن بناء الواجهة في الخلفية');
+      return;
+    }
+    const viteBin = path.join(clientDir, 'node_modules', 'vite', 'bin', 'vite.js');
+    const child = spawn(process.execPath, [viteBin, 'build'], {
+      cwd: clientDir,
+      stdio: 'inherit',
+      env: process.env,
+    });
+    child.on('error', (e) => console.error('⚠️ فشل تشغيل بناء الواجهة:', e.message));
+    child.on('exit', (code) =>
+      console.log(code === 0 ? '✅ اكتمل بناء الواجهة في الخلفية' : `⚠️ فشل بناء الواجهة (رمز ${code})`),
+    );
+  } catch (e: any) {
+    console.error('⚠️ خطأ أثناء جدولة بناء الواجهة:', e?.message);
+  }
+}
 
 export function createApp() {
   const app = express();
@@ -51,19 +79,45 @@ export function createApp() {
   app.use('/api', apiLimiter, routes);
 
   // في الإنتاج: Express يقدّم الواجهة المبنية (client/dist) بدل الحاجة لخادم static منفصل.
-  // يُفعَّل فقط عند تعريف CLIENT_DIST ووجود index.html — والأجزاء /api و /socket.io تبقى للـ API.
+  // يُفعَّل فقط عند تعريف CLIENT_DIST. يبحث عن index.html في عدة مواقع محتملة (حسب طريقة
+  // فكّ الحزمة على الاستضافة)، وإن لم تكن الواجهة مبنية بعد (نشر من git مثلًا) يجري البناء
+  // في الخلفية دون أن يمنع بدء الاستماع — ويبدأ بتقديمها فور اكتمال البناء.
   if (env.CLIENT_DIST) {
-    // المسار يُحسب نسبيًا من مجلد server/ (وليس من CWD) لضمان الصحة مهما كان مجلد العمل
     const here = path.dirname(fileURLToPath(import.meta.url)); // …/server/dist أثناء التشغيل
     const serverRoot = path.resolve(here, '..'); // …/server
-    const dist = path.isAbsolute(env.CLIENT_DIST) ? env.CLIENT_DIST : path.resolve(serverRoot, env.CLIENT_DIST);
-    const indexHtml = path.join(dist, 'index.html');
-    if (fs.existsSync(indexHtml)) {
-      app.use(express.static(dist));
-      app.get(/^\/(?!api|socket\.io).*/, (_req, res) => res.sendFile(indexHtml));
-    } else {
-      console.warn(`⚠️ CLIENT_DIST مضمون لكن ${indexHtml} غير موجود — تجاهل خدمة الواجهة`);
+    const candidates = [
+      path.isAbsolute(env.CLIENT_DIST)
+        ? env.CLIENT_DIST
+        : path.resolve(serverRoot, env.CLIENT_DIST),
+      path.resolve(serverRoot, '../client/dist'), // الحزمة القياسية: <app>/client/dist
+      path.resolve(serverRoot, 'client/dist'), // توسّط مختلف للفك: <app>/server/client/dist
+      path.resolve(serverRoot, '../../client/dist'),
+    ];
+    let dist: string | null = null;
+    for (const c of candidates) {
+      if (fs.existsSync(path.join(c, 'index.html'))) {
+        dist = c;
+        break;
+      }
     }
+    if (dist) {
+      console.log(`📦 تقديم الواجهة من ${dist}`);
+    } else {
+      console.warn(
+        `⚠️ CLIENT_DIST مضمون لكن لا توجد واجهة مبنية (بحث في: ${candidates.join(' | ')}) — سيُبنى في الخلفية`,
+      );
+      buildClientBackground(serverRoot);
+    }
+
+    // وسيط شرطي: يمرّر الطلبات حتى تتوفر الواجهة، ثم يقدّمها static فور اكتمال البناء.
+    app.use((req, res, next) => {
+      if (!dist) return next();
+      return express.static(dist)(req, res, next);
+    });
+    app.get(/^\/(?!api|socket\.io).*/, (_req, res) => {
+      if (!dist) return res.status(404).send('UI is not built yet');
+      res.sendFile(path.join(dist, 'index.html'));
+    });
   }
 
   app.use(notFound);
