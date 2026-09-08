@@ -1,14 +1,13 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { Loader2, Phone, Lock, Eye, EyeOff, ShieldCheck } from 'lucide-react'
+import { Loader2, Phone, Lock, Eye, EyeOff, Gem } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuth } from '@/lib/auth'
 import { normalizeDigits } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { CrystalLogo } from '@/components/CrystalLogo'
 import { Stagger, StaggerItem, EASE_OUT } from '@/components/motion'
 
 export default function LoginPage() {
@@ -78,7 +77,7 @@ export default function LoginPage() {
                     transition={{ duration: 3.5, repeat: Infinity, ease: 'easeInOut' }}
                     className="relative flex h-16 w-16 items-center justify-center rounded-none bg-gradient-to-br from-[#8B5CF6] via-[#723EC3] to-[#4C1D95] shadow-xl shadow-[#723EC3]/30"
                   >
-                    <CrystalLogo size={34} />
+                    <Gem className="h-8 w-8 text-white" />
                   </motion.div>
                 </div>
               </StaggerItem>
@@ -87,10 +86,6 @@ export default function LoginPage() {
                 <h1 dir="ltr" className="text-2xl font-extrabold tracking-tight text-[#723EC3]">
                   Elkhalil Silver
                 </h1>
-              </StaggerItem>
-
-              <StaggerItem>
-                <p className="mt-1.5 text-sm text-[#6B7280]">سجّل الدخول برقم الهاتف وكلمة المرور</p>
               </StaggerItem>
 
               <StaggerItem>
@@ -162,11 +157,6 @@ export default function LoginPage() {
               </StaggerItem>
             </Stagger>
             </form>
-
-            <div className="mt-5 flex items-center justify-center gap-1.5 text-xs text-[#6B7280]">
-              <ShieldCheck className="h-3.5 w-3.5 text-[#723EC3]/70" />
-              بياناتك محمية ومشفرة
-            </div>
           </div>
         </div>
 
