@@ -135,7 +135,9 @@ export async function getAvgCostByType(tx: Tx, branchId: number, type: SilverTyp
     });
     const sumPrice = agg._sum.price?.toNumber() ?? 0;
     const sumWeight = agg._sum.refinedWeightGrams?.toNumber() ?? 0;
-    return sumWeight > 0 ? sumPrice / sumWeight : 0;
+    const { manualWeight, manualValue } = await manualPricedMovements(tx, branchId, effective);
+    const totalWeight = sumWeight + manualWeight;
+    return totalWeight > 0 ? (sumPrice + manualValue) / totalWeight : 0;
   }
 
   const agg = await tx.supplierInvoiceItem.aggregate({
@@ -165,7 +167,35 @@ export async function getAvgCostByType(tx: Tx, branchId: number, type: SilverTyp
     convValue += w * c.pricePerGramTarget.toNumber();
   }
 
-  const totalWeight = sumWeight + convWeight;
-  return totalWeight > 0 ? (sumPrice + convValue) / totalWeight : 0;
+  // إضافات رصيد يدوية بسعر الغرام (MANUAL) — تُحتسب وزنها × سعر الجرام في المتوسط
+  const { manualWeight, manualValue } = await manualPricedMovements(tx, branchId, effective);
+
+  const totalWeight = sumWeight + convWeight + manualWeight;
+  return totalWeight > 0 ? (sumPrice + convValue + manualValue) / totalWeight : 0;
+}
+
+/**
+ * حركات الإضافة اليدوية للرصيد (MANUAL) المسجَّلة بسعر جرام — تُدخل في متوسط التكلفة
+ * بنفس منطق متوسط الفرع (computeAvgPriceByBranch): الوزن × السعر يُجمَّع مع باقي مصادر الشراء.
+ */
+async function manualPricedMovements(tx: Tx, branchId: number, type: SilverType): Promise<{ manualWeight: number; manualValue: number }> {
+  const rows = await tx.silverMovement.findMany({
+    where: {
+      branchId,
+      type,
+      reason: 'MANUAL',
+      deltaGrams: { gt: 0 },
+      pricePerGram: { not: null },
+    },
+    select: { deltaGrams: true, pricePerGram: true },
+  });
+  let manualWeight = 0;
+  let manualValue = 0;
+  for (const m of rows) {
+    const w = m.deltaGrams.toNumber();
+    manualWeight += w;
+    manualValue += w * (m.pricePerGram?.toNumber() ?? 0);
+  }
+  return { manualWeight, manualValue };
 }
 
