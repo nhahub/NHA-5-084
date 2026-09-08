@@ -530,14 +530,16 @@ function buildWhere(model: ModelDef, where: any): { sql: string; params: any[] }
   if (!where) return { sql: '', params };
   for (const [key, cond] of Object.entries(where)) {
     if (key === 'OR' || key === 'AND') {
-      const subs: string[] = [];
+      const subs: { sql: string; params: any[] }[] = [];
       const items = Array.isArray(cond) ? cond : [];
       for (const item of items) {
         const w = buildWhere(model, item);
-        subs.push(w.sql ? `(${w.sql})` : '');
+        if (w.sql) subs.push(w);
       }
-      const clean = subs.filter(Boolean);
-      if (clean.length) clauses.push(`(${clean.join(key === 'OR' ? ' OR ' : ' AND ')})`);
+      if (subs.length) {
+        clauses.push(`(${subs.map((w) => `(${w.sql})`).join(key === 'OR' ? ' OR ' : ' AND ')})`);
+        for (const w of subs) params.push(...w.params);
+      }
       continue;
     }
     if (model.fields[key]) {
@@ -585,7 +587,7 @@ const SCALAR_OPS: Record<string, string> = {
 function scalarClause(col: string, cond: any): { sql: string; params: any[] } {
   if (cond === null) return { sql: `${col} IS NULL`, params: [] };
   if (cond === undefined) return { sql: '', params: [] };
-  if (typeof cond !== 'object' || cond instanceof Date) {
+  if (typeof cond !== 'object' || cond instanceof Date || cond instanceof Decimal) {
     return { sql: `${col} = ?`, params: [ph(cond)] };
   }
   const clauses: string[] = [];
