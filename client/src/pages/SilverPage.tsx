@@ -40,6 +40,7 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import BullionCard from '@/components/BullionCard'
+import { AnimatedNumber } from '@/components/AnimatedNumber'
 
 const fmt3 = (n: number) => fm(n, 3)
 const fmtMoney = (n: number) => fm(n, 2)
@@ -194,8 +195,9 @@ export default function SilverPage() {
 
   useEffect(() => {
     const s = getSocket()
-    const onSilverStock = (p: { branchId: number; type: 'MEN' | 'WOMEN' | 'SCRAP'; currentGrams: number }) => {
-      if (p.branchId !== id) return
+    const onSilverStock = (raw: { branchId: number; type?: 'MEN' | 'WOMEN' | 'SCRAP'; currentGrams?: number; stock?: { branchId: number; type: 'MEN' | 'WOMEN' | 'SCRAP'; currentGrams: number } }) => {
+      const p = 'stock' in raw && raw.stock ? { branchId: raw.stock.branchId, type: raw.stock.type, currentGrams: raw.stock.currentGrams } : raw
+      if (p.branchId !== id || p.type == null || p.currentGrams == null) return
       setUpdating(true)
       setSilver((prev) => {
         if (!prev) return prev
@@ -447,7 +449,7 @@ export default function SilverPage() {
                 </span>
               </div>
               <p dir="ltr" className="text-2xl font-bold tabular-nums">
-                {fmt3(totals.men)}
+                <AnimatedNumber value={totals.men} format={fmt3} />
                 <span className="ms-1 text-xs font-normal text-muted-foreground">جم</span>
               </p>
             </CardContent>
@@ -463,7 +465,7 @@ export default function SilverPage() {
                 </span>
               </div>
               <p dir="ltr" className="text-2xl font-bold tabular-nums">
-                {fmt3(totals.women)}
+                <AnimatedNumber value={totals.women} format={fmt3} />
                 <span className="ms-1 text-xs font-normal text-muted-foreground">جم</span>
               </p>
             </CardContent>
@@ -479,7 +481,7 @@ export default function SilverPage() {
                 </span>
               </div>
               <p dir="ltr" className="text-2xl font-bold tabular-nums">
-                {fmt3(totals.kasr)}
+                <AnimatedNumber value={totals.kasr} format={fmt3} />
                 <span className="ms-1 text-xs font-normal text-muted-foreground">جم</span>
               </p>
             </CardContent>
@@ -490,7 +492,7 @@ export default function SilverPage() {
             <CardContent className="space-y-1 p-4">
               <p className="text-xs font-medium text-primary-foreground/80">إجمالي رصيد الفضة</p>
               <p dir="ltr" className="text-2xl font-bold tabular-nums">
-                {fmt3(totals.total)}
+                <AnimatedNumber value={totals.total} format={fmt3} />
                 <span className="ms-1 text-xs font-normal text-primary-foreground/80">جم</span>
               </p>
             </CardContent>

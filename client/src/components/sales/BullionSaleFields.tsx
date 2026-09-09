@@ -1,6 +1,7 @@
 import { ChevronDown } from "lucide-react";
 import { inputCls, labelCls } from "@/constants/sales";
 import { fmt, num, round2, round3, valid } from "@/utils/sales";
+import { AnimatedNumber } from "@/components/AnimatedNumber";
 import type { BullionStockItem } from "@/lib/types";
 
 export function BullionSaleFields({
@@ -27,6 +28,7 @@ export function BullionSaleFields({
     picked && valid(c) ? round3(c * picked.weightPerBullion) : null;
   const refined = original != null ? round3((original / 925) * 999) : null;
   const totalPrice = original != null && valid(g) ? round2(original * g) : null;
+  const totalRefined = stock.reduce((a, s) => a + s.refinedGrams, 0);
 
   return (
     <div className="space-y-4">
@@ -36,7 +38,7 @@ export function BullionSaleFields({
           <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs">
             إجمالي رصيد السبائك المحيّف بالفرع:{" "}
             <b dir="ltr">
-              {fmt(stock.reduce((a, s) => a + s.refinedGrams, 0))}
+              <AnimatedNumber value={totalRefined} format={fmt} />
             </b>{" "}
             جم
           </div>

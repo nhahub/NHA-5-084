@@ -2,7 +2,7 @@ import type { Request, Response } from 'express';
 import { Prisma, MovementReason, SilverType } from '../../lib/prisma.js';
 import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
-import { emitToAdmins } from '../../lib/socket.js';
+import { emitToBranch, emitToAdmins } from '../../lib/socket.js';
 import { audit } from '../../lib/audit.js';
 import { moveSilver, getAvgCostByType, round2, round3 } from '../../lib/silver.js';
 
@@ -292,7 +292,7 @@ export async function updateSilverStock(req: Request, res: Response): Promise<vo
     where: { branchId_type: { branchId, type } },
   });
 
-  emitToAdmins('silver-stock:updated', serializeStock(updated));
+  emitToBranch(branchId, 'silver-stock:updated', serializeStock(updated));
   res.json({ stock: serializeStock(updated) });
 }
 
@@ -389,7 +389,7 @@ export async function createBullion(req: Request, res: Response): Promise<void> 
     }
   });
 
-  emitToAdmins('bullion:updated', { branchId });
+  emitToBranch(branchId, 'bullion:updated', { branchId });
   const bullions = await prisma.branchBullion.findMany({
     where: { branchId },
     include: { bullionType: true },
@@ -478,8 +478,8 @@ export async function transferBullions(req: Request, res: Response): Promise<voi
     }
   });
 
-  emitToAdmins('bullion:updated', { branchId: fromBranchId });
-  emitToAdmins('bullion:updated', { branchId: toBranchId });
+  emitToBranch(fromBranchId, 'bullion:updated', { branchId: fromBranchId });
+  emitToBranch(toBranchId, 'bullion:updated', { branchId: toBranchId });
 
   const bullions = await prisma.branchBullion.findMany({
     where: { branchId: fromBranchId },
@@ -503,7 +503,7 @@ export async function deleteBranchBullion(req: Request, res: Response): Promise<
   });
   void row;
 
-  emitToAdmins('bullion:updated', { branchId });
+  emitToBranch(branchId, 'bullion:updated', { branchId });
   const bullions = await prisma.branchBullion.findMany({
     where: { branchId },
     include: { bullionType: true },

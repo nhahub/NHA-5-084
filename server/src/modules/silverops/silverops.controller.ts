@@ -6,6 +6,25 @@ import { emitToBranch, emitToAdmins } from '../../lib/socket.js';
 import { moveSilver } from '../../lib/silver.js';
 import type { ConversionInput, ManualAdjustInput, TransferInput } from './silverops.schema.js';
 
+/** بث الأرصدة المتأثرة بشكل لحظي للفرع (يصل للأدمن عبر غرف الفروع) */
+async function broadcastStock(branchId: number, types: SilverType[]): Promise<void> {
+  const set = new Set<string>(types);
+  if (set.size === 0) return;
+  const stocks = await prisma.silverStock.findMany({ where: { branchId } });
+  for (const s of stocks) {
+    if (set.has(s.type)) {
+      emitToBranch(branchId, 'silver-stock:updated', {
+        id: s.id,
+        branchId: s.branchId,
+        type: s.type,
+        currentGrams: s.currentGrams.toNumber(),
+        minStockGrams: s.minStockGrams.toNumber(),
+        low: s.currentGrams.lessThan(s.minStockGrams),
+      });
+    }
+  }
+}
+
 // ═══════════ تحويل فضة بين فرعين — خصم محكم من المصدر + إضافة للوجهة ═══════════
 
 export async function transferSilver(req: Request, res: Response): Promise<void> {
@@ -66,6 +85,12 @@ export async function transferSilver(req: Request, res: Response): Promise<void>
   emitToBranch(toBranchId, 'silver-transfer:created', { transfer: payload });
   emitToAdmins('silver-transfer:created', { transfer: payload });
 
+  const transferredTypes = transfer.lines.map((l) => l.type);
+  await Promise.all([
+    broadcastStock(fromBranchId, transferredTypes),
+    broadcastStock(toBranchId, transferredTypes),
+  ]);
+
   res.status(201).json({ transfer: payload });
 }
 
@@ -121,6 +146,8 @@ export async function convertSilver(req: Request, res: Response): Promise<void> 
     },
   });
 
+  await broadcastStock(branchId, [SilverType.SCRAP, conversion.toType as SilverType]);
+
   res.status(201).json({
     conversion: {
       id: conversion.id,
@@ -165,14 +192,12 @@ export async function manualAdjust(req: Request, res: Response): Promise<void> {
   });
 
   emitToBranch(branchId, 'silver-stock:updated', {
-    stock: {
-      id: updated.id,
-      branchId: updated.branchId,
-      type: updated.type,
-      currentGrams: updated.currentGrams.toNumber(),
-      minStockGrams: updated.minStockGrams.toNumber(),
-      low: updated.currentGrams.lessThan(updated.minStockGrams),
-    },
+    id: updated.id,
+    branchId: updated.branchId,
+    type: updated.type,
+    currentGrams: updated.currentGrams.toNumber(),
+    minStockGrams: updated.minStockGrams.toNumber(),
+    low: updated.currentGrams.lessThan(updated.minStockGrams),
   });
 
   res.json({

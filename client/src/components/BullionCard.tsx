@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { AnimatedNumber } from '@/components/AnimatedNumber'
 
 const fmt3 = (n: number) => fm(n, 3)
 
@@ -139,12 +140,12 @@ export default function BullionCard({
           <Coins className="h-4 w-4" />
           رصيد السبائك
           <Badge variant="secondary" className="ms-auto tabular-nums">
-            {stock ? `${fmt3(stock.totalRefined)} جم محيّف` : ''}
+            {stock ? <AnimatedNumber value={stock.totalRefined} format={(n) => `${fmt3(n)} جم محيّف`} /> : ''}
           </Badge>
         </CardTitle>
         {stock && (
           <p className="text-xs text-muted-foreground">
-            إجمالي المخزون خام {fmt3(stock.totalWeight)} جم · {stock.items.length}{' '}
+            إجمالي المخزون خام <AnimatedNumber value={stock.totalWeight} format={fmt3} /> جم · {stock.items.length}{' '}
             مجموعة
           </p>
         )}
@@ -273,7 +274,7 @@ function BullionRow({
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="font-semibold">{item.bullionTypeName ?? 'سبائك'}</span>
         <Badge variant="outline">{fmt3(item.weightPerBullion)} جم / سبيكة</Badge>
-        <Badge variant="secondary">{item.count} عدد</Badge>
+        <Badge variant="secondary"><AnimatedNumber value={item.count} format={(n) => `${Math.round(n)} عدد`} /></Badge>
         {item.bullionTypeId === null && (
           <span className="text-[11px] text-destructive">
             نوع محذوف — لا يُباع
@@ -281,9 +282,9 @@ function BullionRow({
         )}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
-        <span>خام {fmt3(item.totalWeight)} جم</span>
+        <span>خام <AnimatedNumber value={item.totalWeight} format={fmt3} /> جم</span>
         <span>
-          محيّف <b className="text-primary">{fmt3(item.refinedGrams)} جم</b>
+          محيّف <b className="text-primary"><AnimatedNumber value={item.refinedGrams} format={fmt3} /> جم</b>
         </span>
         {canDelete && (
           <Button

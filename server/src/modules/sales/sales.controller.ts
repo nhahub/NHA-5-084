@@ -36,6 +36,24 @@ function splitPayments(
   return parts.filter((p) => p.amount > 0);
 }
 
+/** بث التحديث اللحظي لأرصدة الفضة المتأثرة إلى الفرع (الأدمن في غرف كل الفروع فيستقبلها أيضًا) */
+async function broadcastSilverStocks(branchId: number, types: ReadonlySet<string>): Promise<void> {
+  if (types.size === 0) return;
+  const stocks = await prisma.silverStock.findMany({ where: { branchId } });
+  for (const s of stocks) {
+    if (types.has(s.type)) {
+      emitToBranch(branchId, 'silver-stock:updated', {
+        id: s.id,
+        branchId: s.branchId,
+        type: s.type,
+        currentGrams: s.currentGrams.toNumber(),
+        minStockGrams: s.minStockGrams.toNumber(),
+        low: s.currentGrams.lessThan(s.minStockGrams),
+      });
+    }
+  }
+}
+
 interface PaymentLike {
   id: number;
   method: PaymentMethod;
@@ -369,6 +387,9 @@ export async function createSale(req: Request, res: Response): Promise<void> {
     throw new AppError(400, `إجمالي الدفعات (${paidSum}) لا يساوي إجمالي البيعة (${total}) — راجع طرق الدفع والمبالغ`);
   }
 
+  const affectedSilver = new Set<string>();
+  let bullionTouched = false;
+
   const sale = await resilientTransaction(async (tx) => {
     const created = await tx.sale.create({
       data: {
@@ -447,10 +468,12 @@ export async function createSale(req: Request, res: Response): Promise<void> {
         if (dec.count !== 1) {
           throw new AppError(400, `عدد سبائك غير كافٍ بالمخزون`);
         }
+        bullionTouched = true;
       }
 
       // الفضة الموزونة (غير السبائك) تُخصم من رصيد silver_stocks؛ السبائك تُدار حصرًا عبر branch_bullions
       if (n.itemType && n.itemType !== SilverType.BULLION && n.refinedGrams != null && n.refinedGrams > 0) {
+        affectedSilver.add(n.itemType);
         await moveSilver(tx, {
           branchId,
           type: n.itemType,
@@ -479,6 +502,8 @@ export async function createSale(req: Request, res: Response): Promise<void> {
   });
 
   emitToBranch(branchId, 'sale:created', { sale: serializeSale(sale) });
+  await broadcastSilverStocks(branchId, affectedSilver);
+  if (bullionTouched) emitToBranch(branchId, 'bullion:updated', {});
   res.status(201).json({ sale: serializeSale(sale) });
 }
 
@@ -566,6 +591,9 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
     items?: EditInputItem[];
   };
 
+  const changedSilver = new Set<string>();
+  let changedBullion = false;
+
   const result = await prisma.$transaction(async (tx) => {
     const sale = await tx.sale.findUnique({
       where: { id: saleId },
@@ -628,6 +656,7 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
         // تعديل رصيد الفضة بالفرق (تصحيح الإشارة): زيادة المحيَّف ⇐ خصم من المخزون، نقصانه ⇐ إضافة إليه
         const delta = round4(oldRefined - newRefined);
         if (itemType && delta !== 0) {
+          changedSilver.add(itemType);
           await moveSilver(tx, {
             branchId,
             type: itemType,
@@ -669,6 +698,7 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
           },
         });
         if (effectiveType && effectiveType !== SilverType.BULLION && refined > 0) {
+          changedSilver.add(effectiveType);
           await moveSilver(tx, {
             branchId,
             type: effectiveType,
@@ -687,6 +717,7 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
     // ── الأصناف المحذوفة من النسخة المعدَّلة: استعادة رصيد الفضة وحذفها ──
     for (const [, old] of existing) {
       if (old.bullionLine) {
+        changedBullion = true;
         const bl = old.bullionLine;
         const stock = await tx.branchBullion.findFirst({
           where: { branchId, bullionTypeId: bl.bullionTypeId, weightPerBullion: bl.weightPerBullion },
@@ -697,6 +728,7 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
         await tx.bullionLine.deleteMany({ where: { saleItemId: old.id } });
         // رصيد السبائك يُدار حصرًا عبر branch_bullions — لا حركة على silver_stocks لـ BULLION
       } else if (old.itemType && old.weightGrams) {
+        changedSilver.add(old.itemType);
         await moveSilver(tx, {
           branchId,
           type: old.itemType,
@@ -768,6 +800,8 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
 
   const serialized = serializeSale(result);
   emitToBranch(branchId, 'sale:updated', { sale: serialized });
+  await broadcastSilverStocks(branchId, changedSilver);
+  if (changedBullion) emitToBranch(branchId, 'bullion:updated', {});
   res.json({ sale: serialized });
 }
 
@@ -894,6 +928,9 @@ export async function returnSale(req: Request, res: Response): Promise<void> {
   const { reason = '' } = req.body as { reason: string | null };
   const returnReason = reason && reason.trim() ? reason.trim() : 'بدون سبب';
 
+  const returnedSilver = new Set<string>();
+  let returnedBullion = false;
+
   await prisma.$transaction(async (tx) => {
     const sale = await tx.sale.findUnique({
       where: { id: saleId },
@@ -906,6 +943,8 @@ export async function returnSale(req: Request, res: Response): Promise<void> {
     for (const it of sale.saleItems) {
       if (!it.returned) {
         await restoreItemStock(tx, branchId, req.user!.id, saleId, it as never);
+        if (it.bullionLine) returnedBullion = true;
+        else if (it.itemType && it.weightGrams) returnedSilver.add(it.itemType);
       }
     }
 
@@ -917,6 +956,8 @@ export async function returnSale(req: Request, res: Response): Promise<void> {
   const updated = await prisma.sale.findUnique({ where: { id: saleId }, include: SALE_INCLUDE });
   const serialized = serializeSale(updated!);
   emitToBranch(branchId, 'sale:returned', { sale: serialized });
+  await broadcastSilverStocks(branchId, returnedSilver);
+  if (returnedBullion) emitToBranch(branchId, 'bullion:updated', {});
 
   res.json({ sale: serialized });
 }
@@ -928,6 +969,9 @@ export async function returnSaleItem(req: Request, res: Response): Promise<void>
   const itemId = Number(req.params.itemId);
   const { reason = '' } = req.body as { reason: string | null };
   const returnReason = reason && reason.trim() ? reason.trim() : 'بدون سبب';
+
+  let itemSilver: SilverType | null = null;
+  let itemBullion = false;
 
   const becameFullyReturned = await prisma.$transaction(async (tx) => {
     const sale = await tx.sale.findUnique({ where: { id: saleId }, select: { branchId: true, status: true } });
@@ -945,6 +989,8 @@ export async function returnSaleItem(req: Request, res: Response): Promise<void>
     if (item.returned) throw new AppError(400, 'هذا الصنف مرتجع بالفعل');
 
     await restoreItemStock(tx, branchId, req.user!.id, saleId, item as never);
+    itemSilver = item.bullionLine ? null : item.itemType && item.weightGrams ? item.itemType : null;
+    itemBullion = Boolean(item.bullionLine);
     await tx.saleItem.update({ where: { id: itemId }, data: { returned: true } });
 
     const newTotal = round2(Math.max(0, (await tx.sale.findUniqueOrThrow({ where: { id: saleId }, select: { totalAmount: true } })).totalAmount.toNumber() - item.total.toNumber()));
@@ -966,5 +1012,7 @@ export async function returnSaleItem(req: Request, res: Response): Promise<void>
   const serialized = serializeSale(updated!);
   emitToBranch(branchId, 'sale:returned', { sale: serialized });
 
+  if (itemSilver) await broadcastSilverStocks(branchId, new Set([itemSilver]));
+  if (itemBullion) emitToBranch(branchId, 'bullion:updated', {});
   res.json({ sale: serialized, fullyReturned: becameFullyReturned });
 }

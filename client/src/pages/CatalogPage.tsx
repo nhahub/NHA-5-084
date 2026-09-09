@@ -73,6 +73,7 @@ function AddCategoryDialog({
   const [loading, setLoading] = useState(false)
 
   const nonWorkshopTypes = types.filter((t) => t.slug !== 'workshop')
+  const workshopType = types.find((t) => t.slug === 'workshop')
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -81,10 +82,13 @@ function AddCategoryDialog({
       if (kind === 'BULLION') {
         await api.post('/catalog/bullion-types', { name: name.trim() })
       } else {
+        if (kind === 'WORKSHOP' && !workshopType) {
+          throw new Error('نوع أعمال الورشة غير موجود في النظام — أعد تهيئة النظام')
+        }
         await api.post('/catalog/categories', {
           name: name.trim(),
           categoryType: kind,
-          ...(kind === 'ITEM' ? { typeId: Number(typeId) } : {}),
+          typeId: kind === 'ITEM' ? Number(typeId) : workshopType!.id,
           soldByWeight,
         })
       }
