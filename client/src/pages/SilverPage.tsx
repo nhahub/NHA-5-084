@@ -476,9 +476,9 @@ export default function SilverPage() {
                 <span className="ms-1 text-xs font-normal text-muted-foreground">جم</span>
               </p>
               {avgCosts && avgCosts.men > 0 && (
-                <p dir="ltr" className="text-[11px] font-semibold tabular-nums text-primary">
+                <p dir="ltr" className="w-full text-right text-[11px] font-semibold tabular-nums text-primary">
                   <span className="font-normal text-muted-foreground">متوسط سعر الجرام: </span>
-                  {fm(avgCosts.men, 2)}
+                  <AnimatedNumber value={avgCosts.men} format={(n) => fm(n, 2)} />
                 </p>
               )}
             </CardContent>
@@ -498,9 +498,9 @@ export default function SilverPage() {
                 <span className="ms-1 text-xs font-normal text-muted-foreground">جم</span>
               </p>
               {avgCosts && avgCosts.women > 0 && (
-                <p dir="ltr" className="text-[11px] font-semibold tabular-nums text-primary">
+                <p dir="ltr" className="w-full text-right text-[11px] font-semibold tabular-nums text-primary">
                   <span className="font-normal text-muted-foreground">متوسط سعر الجرام: </span>
-                  {fm(avgCosts.women, 2)}
+                  <AnimatedNumber value={avgCosts.women} format={(n) => fm(n, 2)} />
                 </p>
               )}
             </CardContent>
@@ -520,9 +520,9 @@ export default function SilverPage() {
                 <span className="ms-1 text-xs font-normal text-muted-foreground">جم</span>
               </p>
               {avgCosts && avgCosts.kasr > 0 && (
-                <p dir="ltr" className="text-[11px] font-semibold tabular-nums text-primary">
+                <p dir="ltr" className="w-full text-right text-[11px] font-semibold tabular-nums text-primary">
                   <span className="font-normal text-muted-foreground">متوسط سعر الجرام: </span>
-                  {fm(avgCosts.kasr, 2)}
+                  <AnimatedNumber value={avgCosts.kasr} format={(n) => fm(n, 2)} />
                 </p>
               )}
             </CardContent>

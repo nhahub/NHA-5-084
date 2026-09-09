@@ -51,13 +51,29 @@ import(pathToFileURL(path.join(serverDir, 'dist', 'hostinger.js')).href)
     const server = m.createHttpServer();
     process.on('SIGINT', () => m.shutdown(server, 'SIGINT'));
     process.on('SIGTERM', () => m.shutdown(server, 'SIGTERM'));
+
+    // بوابة الجاهزية: server.listen يُستدعى فورًا (شرط Hostinger: listen خلال ~3 ثوانٍ)،
+    // لكن لا تُقبل أي اتصالات حتى تنتهي initDb — وإلا قد تصل طلبات أثناء إنشاء الجداول
+    // فتفشل بخطأ "Table ... doesn't exist" لحظيًا. ندمّر الاتصالات قبل الجاهزية،
+    // والعملاء (واجهة + socket.io) يعيدون المحاولة تلقائيًا بعد ثوانٍ.
+    let dbReady = false;
+    server.on('connection', (sock) => {
+      if (!dbReady) sock.destroy();
+    });
+
     server.listen(port, () => {
       console.log(`🚀 API running on http://localhost:${port}`);
       console.log('🔌 Socket.IO ready');
     });
     m.bootstrap()
-      .then(() => console.log('🗄️  initDb تمت — الجداول والبذر جاهزان'))
-      .catch((e) => console.error('[boot] initDb failure:', e?.message ?? e));
+      .then(() => {
+        dbReady = true;
+        console.log('🗄️  initDb تمت — الجداول والبذر جاهزان');
+      })
+      .catch((e) => {
+        dbReady = true;
+        console.error('[boot] initDb failure:', e?.message ?? e);
+      });
   })
   .catch((err) => {
     console.error('[boot] فشل تحميل وحدة الخادم:', err);

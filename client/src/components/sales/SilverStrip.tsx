@@ -53,9 +53,11 @@ export const SilverStrip = memo(function SilverStrip({
               </span>
             </p>
             {typeof r.avg === 'number' && r.avg > 0 && (
-              <p dir="ltr" className="mt-0.5 text-[10px] leading-tight text-muted-foreground">
+              <p dir="ltr" className="mt-0.5 w-full text-right text-[10px] leading-tight text-muted-foreground">
                 <span className="font-normal">متوسط سعر الجرام </span>
-                <span className="font-semibold tabular-nums text-primary">{fmt(r.avg)}</span>
+                <span className="font-semibold tabular-nums text-primary">
+                  <AnimatedNumber value={r.avg} format={fmt} />
+                </span>
               </p>
             )}
           </div>

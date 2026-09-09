@@ -583,8 +583,18 @@ async function seed(): Promise<void> {
 export async function initDb(): Promise<void> {
   const wantReset = ['1', 'true', 'yes', 'on'].includes(String(process.env.RESET_SCHEMA ?? '').toLowerCase());
   if (wantReset) {
-    console.warn('⚠️ RESET_SCHEMA=1 — سيتم حذف جميع الجداول وإعادة بنائها (كل بيانات قاعدة البيانات ستُفقد)');
-    await resetDb();
+    // حماية الإنتاج: RESET_SCHEMA يمسح كل البيانات — يُتجاهل في الإنتاج إلا مع تأكيد صريح
+    const isProduction = process.env.NODE_ENV === 'production';
+    const forced = ['1', 'true', 'yes', 'on'].includes(String(process.env.RESET_SCHEMA_FORCE ?? '').toLowerCase());
+    if (isProduction && !forced) {
+      console.warn(
+        '⛔ RESET_SCHEMA=1 في وضع الإنتاج — تم تجاهله لحماية بياناتك (لن تُحذف الجداول).',
+      );
+      console.warn('   لفرض إعادة البناء يدويًا: اضبط RESET_SCHEMA_FORCE=1 مع RESET_SCHEMA=1 ثم أعد التشغيل.');
+    } else {
+      console.warn('⚠️ RESET_SCHEMA=1 — سيتم حذف جميع الجداول وإعادة بنائها (كل بيانات قاعدة البيانات ستُفقد)');
+      await resetDb();
+    }
   }
   await ensureSchema();
   const adminCount = await prisma.user.count({ where: { role: Role.ADMIN } });
