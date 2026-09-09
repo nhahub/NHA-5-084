@@ -235,9 +235,11 @@ export default function SilverPage() {
       if (raw.branchId == null || raw.branchId !== id) return
       loadAvgCosts()
     }
+    s.on(EVENTS.SILVER_STOCK_UPDATED, onStockChanged)
     s.on(EVENTS.SILVER_CONVERT_CREATED, onStockChanged)
     return () => {
       s.off(EVENTS.SILVER_STOCK_UPDATED, onSilverStock)
+      s.off(EVENTS.SILVER_STOCK_UPDATED, onStockChanged)
       s.off(EVENTS.SILVER_CONVERT_CREATED, onStockChanged)
     }
   }, [id, loadAvgCosts])
@@ -306,6 +308,7 @@ export default function SilverPage() {
       setPurchaseNote('')
       loadLog(1)
       refreshBranches()
+      loadAvgCosts()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'تعذر الإضافة')
     } finally {
@@ -346,6 +349,7 @@ export default function SilverPage() {
       setConvNote('')
       loadLog(1)
       refreshBranches()
+      loadAvgCosts()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'تعذر التحويل')
     } finally {
