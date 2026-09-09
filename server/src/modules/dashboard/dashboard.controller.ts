@@ -139,6 +139,7 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
           supplier: { select: { id: true, name: true } },
           items: { select: { weightGrams: true, price: true, silverType: true } },
           payments: { select: { method: true, amount: true, egpValue: true, isAdvance: true } },
+          advances: { select: { method: true, amount: true, egpValue: true } },
         },
       }),
       prisma.silverMovement.count({ where: { branchId: { in: ids }, ...docRange } }),
@@ -316,13 +317,14 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
     name: string;
     grams: number; menGrams: number; womenGrams: number; money: number;
     invoicesCount: number; advances: number; paidEgpValue: number;
+    paidMoney: number; paidSilverGrams: number;
     byMethod: Record<string, { amount: number; egpValue: number }>;
   }
   const supMap = new Map<number, SupRow>();
   const ensureSup = (id: number, name: string) => {
     let r = supMap.get(id);
     if (!r) {
-      r = { id, name, grams: 0, menGrams: 0, womenGrams: 0, money: 0, invoicesCount: 0, advances: 0, paidEgpValue: 0, byMethod: {} };
+      r = { id, name, grams: 0, menGrams: 0, womenGrams: 0, money: 0, invoicesCount: 0, advances: 0, paidEgpValue: 0, paidMoney: 0, paidSilverGrams: 0, byMethod: {} };
       supMap.set(id, r);
     }
     return r;
@@ -338,11 +340,24 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
       else if (i.silverType === 'WOMEN') row.womenGrams += i.weightGrams.toNumber();
     }
     for (const pay of inv.payments) {
-      row.paidEgpValue += pay.egpValue.toNumber();
+      if (pay.method === 'SILVER') {
+        row.paidSilverGrams += pay.amount.toNumber();
+      } else {
+        row.paidEgpValue += pay.egpValue.toNumber();
+        row.paidMoney += pay.egpValue.toNumber();
+      }
       const bm = (row.byMethod[pay.method] ??= { amount: 0, egpValue: 0 });
       bm.amount += pay.amount.toNumber();
       bm.egpValue += pay.egpValue.toNumber();
       if (pay.isAdvance) row.advances += pay.egpValue.toNumber();
+    }
+    for (const a of inv.advances) {
+      if (a.method === 'SILVER') {
+        row.paidSilverGrams += a.amount.toNumber();
+      } else {
+        row.paidEgpValue += a.egpValue.toNumber();
+        row.paidMoney += a.egpValue.toNumber();
+      }
     }
   }
   // متوسطات شراء الرجالي/الحريمي من فواتير الموردين
@@ -376,6 +391,8 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
       invoicesCount: s.invoicesCount,
       advances: round2(s.advances),
       paidEgpValue: round2(s.paidEgpValue),
+      paidMoney: round2(s.paidMoney),
+      paidSilverGrams: round3(s.paidSilverGrams),
       byMethod: Object.fromEntries(
         Object.entries(s.byMethod).map(([m, v]) => [m, { amount: round2(v.amount), egpValue: round2(v.egpValue) }]),
       ),

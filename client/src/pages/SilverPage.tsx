@@ -103,6 +103,7 @@ export default function SilverPage() {
   const [form, setForm] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [updating, setUpdating] = useState(false)
+  const [avgCosts, setAvgCosts] = useState<{ men: number; women: number; kasr: number; bullion: number } | null>(null)
 
   // سجل الأرصدة مع ترقيم الصفحات
   const [log, setLog] = useState<SilverLog[]>([])
@@ -175,6 +176,22 @@ export default function SilverPage() {
     loadLog(1)
   }, [loadLog])
 
+  const loadAvgCosts = useCallback(async () => {
+    if (!Number.isInteger(id) || id <= 0) return
+    try {
+      const res = await api.get<{ men: number; women: number; kasr: number; bullion: number }>(
+        `/branches/${id}/silver/avg-costs`,
+      )
+      setAvgCosts(res)
+    } catch {
+      /* ignore */
+    }
+  }, [id])
+
+  useEffect(() => {
+    loadAvgCosts()
+  }, [loadAvgCosts])
+
   useEffect(() => {
     if (branch?.silver) {
       setSilver(branch.silver)
@@ -214,10 +231,16 @@ export default function SilverPage() {
       window.setTimeout(() => setUpdating(false), 1500)
     }
     s.on(EVENTS.SILVER_STOCK_UPDATED, onSilverStock)
+    const onStockChanged = (raw: { branchId?: number }) => {
+      if (raw.branchId == null || raw.branchId !== id) return
+      loadAvgCosts()
+    }
+    s.on(EVENTS.SILVER_CONVERT_CREATED, onStockChanged)
     return () => {
       s.off(EVENTS.SILVER_STOCK_UPDATED, onSilverStock)
+      s.off(EVENTS.SILVER_CONVERT_CREATED, onStockChanged)
     }
-  }, [id])
+  }, [id, loadAvgCosts])
 
   function setTransferItem(i: number, patch: Partial<TransferItem>) {
     setTransferItems((prev) => prev.map((it, idx) => (idx === i ? { ...it, ...patch } : it)))
@@ -452,6 +475,12 @@ export default function SilverPage() {
                 <AnimatedNumber value={totals.men} format={fmt3} />
                 <span className="ms-1 text-xs font-normal text-muted-foreground">جم</span>
               </p>
+              {avgCosts && avgCosts.men > 0 && (
+                <p dir="ltr" className="text-[11px] font-semibold tabular-nums text-primary">
+                  <span className="font-normal text-muted-foreground">متوسط سعر الجرام: </span>
+                  {fm(avgCosts.men, 2)}
+                </p>
+              )}
             </CardContent>
           </Card>
         </StaggerItem>
@@ -468,6 +497,12 @@ export default function SilverPage() {
                 <AnimatedNumber value={totals.women} format={fmt3} />
                 <span className="ms-1 text-xs font-normal text-muted-foreground">جم</span>
               </p>
+              {avgCosts && avgCosts.women > 0 && (
+                <p dir="ltr" className="text-[11px] font-semibold tabular-nums text-primary">
+                  <span className="font-normal text-muted-foreground">متوسط سعر الجرام: </span>
+                  {fm(avgCosts.women, 2)}
+                </p>
+              )}
             </CardContent>
           </Card>
         </StaggerItem>
@@ -484,6 +519,12 @@ export default function SilverPage() {
                 <AnimatedNumber value={totals.kasr} format={fmt3} />
                 <span className="ms-1 text-xs font-normal text-muted-foreground">جم</span>
               </p>
+              {avgCosts && avgCosts.kasr > 0 && (
+                <p dir="ltr" className="text-[11px] font-semibold tabular-nums text-primary">
+                  <span className="font-normal text-muted-foreground">متوسط سعر الجرام: </span>
+                  {fm(avgCosts.kasr, 2)}
+                </p>
+              )}
             </CardContent>
           </Card>
         </StaggerItem>

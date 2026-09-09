@@ -183,13 +183,19 @@ export default function BranchSalesPage() {
 
   useEffect(() => {
     const s = getSocket();
-    const onSilver = (p: { branchId: number }) => {
+    const onStockChange = (p: { branchId: number }) => {
       if (p.branchId !== id) return;
       loadAvgCosts();
     };
-    s.on(EVENTS.SILVER_STOCK_UPDATED, onSilver);
+    s.on(EVENTS.SILVER_STOCK_UPDATED, onStockChange);
+    s.on(EVENTS.SILVER_CONVERT_CREATED, onStockChange);
+    s.on(EVENTS.INVOICE_CREATED, onStockChange);
+    s.on(EVENTS.INVOICE_PAID, onStockChange);
     return () => {
-      s.off(EVENTS.SILVER_STOCK_UPDATED, onSilver);
+      s.off(EVENTS.SILVER_STOCK_UPDATED, onStockChange);
+      s.off(EVENTS.SILVER_CONVERT_CREATED, onStockChange);
+      s.off(EVENTS.INVOICE_CREATED, onStockChange);
+      s.off(EVENTS.INVOICE_PAID, onStockChange);
     };
   }, [id, loadAvgCosts]);
 
@@ -762,7 +768,7 @@ export default function BranchSalesPage() {
         </div>
       </FadeIn>
 
-      <SilverStrip silver={branch.silver} />
+      <SilverStrip silver={branch.silver} avg={avgCosts} />
 
       <div
         className="flex w-full max-w-3xl items-center gap-1 overflow-x-auto rounded-xl border bg-muted/60 p-1"

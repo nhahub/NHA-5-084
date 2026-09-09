@@ -184,7 +184,7 @@ function PaymentRowEditor({
                 </Select>
               </div>
               <div className="space-y-1">
-                <Label>سعر جرام الفضة</Label>
+                <Label>سعر جرام الفضة (اختياري)</Label>
                 <Input
                   dir="ltr"
                   type="number"
@@ -192,7 +192,7 @@ function PaymentRowEditor({
                   step="0.01"
                   value={value.silverPricePerGram}
                   onChange={(e) => onChange({ ...value, silverPricePerGram: e.target.value })}
-                  placeholder="سعر الجرام"
+                  placeholder="اختياري"
                 />
               </div>
             </div>
@@ -478,8 +478,8 @@ function AddInvoiceDialog({
         toast.error('أدخل سعر الدولار للمقدم')
         return
       }
-      if (advanceRow.method === 'SILVER' && !(Number(advanceRow.silverPricePerGram) > 0)) {
-        toast.error('أدخل سعر جرام الفضة للمقدم')
+      if (advanceRow.method === 'SILVER' && Number(advanceRow.silverPricePerGram) < 0) {
+        toast.error('سعر جرام الفضة لا يمكن أن يكون سالبًا')
         return
       }
     }
@@ -503,7 +503,10 @@ function AddInvoiceDialog({
                 amount: Number(advanceRow.amount),
                 silverType: advanceRow.method === 'SILVER' ? apiSilverType(advanceRow.silverType) : undefined,
                 usdRate: advanceRow.method === 'USD' ? Number(advanceRow.usdRate) : undefined,
-                silverPricePerGram: advanceRow.method === 'SILVER' ? Number(advanceRow.silverPricePerGram) : undefined,
+                silverPricePerGram:
+                  advanceRow.method === 'SILVER' && Number(advanceRow.silverPricePerGram) > 0
+                    ? Number(advanceRow.silverPricePerGram)
+                    : undefined,
               }
             : null,
         note: note.trim() || null,
@@ -766,7 +769,10 @@ function PaymentDialog({
           amount: Number(p.amount),
           silverType: p.method === 'SILVER' ? apiSilverType(p.silverType) : undefined,
           usdRate: p.method === 'USD' ? Number(p.usdRate) : undefined,
-          silverPricePerGram: p.method === 'SILVER' ? Number(p.silverPricePerGram) : undefined,
+          silverPricePerGram:
+            p.method === 'SILVER' && Number(p.silverPricePerGram) > 0
+              ? Number(p.silverPricePerGram)
+              : undefined,
         })),
       })
       toast.success('تمت إضافة الدفعة')

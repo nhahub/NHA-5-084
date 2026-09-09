@@ -6,18 +6,20 @@ import type { Silver } from '@/lib/types'
 
 export const SilverStrip = memo(function SilverStrip({
   silver,
+  avg,
 }: {
   silver: Silver | null
+  avg?: { men: number; women: number; kasr: number; bullion: number } | null
 }) {
   const men = silver?.menGrams ?? 0
   const women = silver?.womenGrams ?? 0
   const kasr = silver?.kasrGrams ?? 0
   const bullion = silver?.bullionGrams ?? 0
   const rows = [
-    { label: 'رجالي', value: men },
-    { label: 'حريمي', value: women },
-    { label: 'كسر', value: kasr },
-    { label: 'سبائك (محيّف)', value: bullion },
+    { label: 'رجالي', value: men, avg: avg?.men },
+    { label: 'حريمي', value: women, avg: avg?.women },
+    { label: 'كسر', value: kasr, avg: avg?.kasr },
+    { label: 'سبائك (محيّف)', value: bullion, avg: avg?.bullion },
     {
       label: 'الإجمالي',
       value: round3(men + women + kasr + bullion),
@@ -50,6 +52,12 @@ export const SilverStrip = memo(function SilverStrip({
                 جم
               </span>
             </p>
+            {typeof r.avg === 'number' && r.avg > 0 && (
+              <p dir="ltr" className="mt-0.5 text-[10px] leading-tight text-muted-foreground">
+                <span className="font-normal">متوسط سعر الجرام </span>
+                <span className="font-semibold tabular-nums text-primary">{fmt(r.avg)}</span>
+              </p>
+            )}
           </div>
         </StaggerItem>
       ))}

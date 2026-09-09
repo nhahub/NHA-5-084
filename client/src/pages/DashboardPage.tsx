@@ -497,20 +497,37 @@ function SupplierCard({ s, delay = 0 }: { s: DashboardSupplier; delay?: number }
                   <Icon className="h-3.5 w-3.5" />
                   دفعات {PAY_METHOD_LABELS[m]}
                 </span>
-                <span dir="ltr" className="tabular-nums">
-                  {fmt(v.amount)} {PAY_METHOD_LABELS[m]}
-                  <span className="mr-1 text-muted-foreground">= {fmt(v.egpValue)} ج.م</span>
-                </span>
+                {m === 'SILVER' ? (
+                  <span dir="ltr" className="tabular-nums">
+                    {fmt(v.amount)} جم فضة
+                    {v.egpValue > 0 && (
+                      <span className="mr-1 text-muted-foreground">≈ {fmt(v.egpValue)} ج.م</span>
+                    )}
+                  </span>
+                ) : (
+                  <span dir="ltr" className="tabular-nums">
+                    {fmt(v.amount)} {PAY_METHOD_LABELS[m]}
+                    <span className="mr-1 text-muted-foreground">= {fmt(v.egpValue)} ج.م</span>
+                  </span>
+                )}
               </div>
             )
           })
         )}
         <div className="flex items-center justify-between border-t pt-1.5 text-[11px] font-medium">
-          <span className="text-muted-foreground">إجمالي الدفعات</span>
+          <span className="text-muted-foreground">إجمالي الدفعات (أموال)</span>
           <span dir="ltr" className="tabular-nums">
-            {fmt(s.paidEgpValue)} ج.م
+            {fmt(s.paidMoney)} ج.م
           </span>
         </div>
+        {s.paidSilverGrams > 0.0005 && (
+          <div className="flex items-center justify-between text-[11px] font-medium">
+            <span className="text-muted-foreground">فضة مدفوعة للمورد</span>
+            <span dir="ltr" className="tabular-nums">
+              {fmtG(s.paidSilverGrams)} <span className="text-muted-foreground">جم</span>
+            </span>
+          </div>
+        )}
       </div>
     </motion.div>
   )

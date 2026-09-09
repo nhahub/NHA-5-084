@@ -18,9 +18,6 @@ export const supplierPaymentInput = z
     }
     if (v.method === 'SILVER') {
       if (!v.silverType) ctx.addIssue({ code: 'custom', path: ['silverType'], message: 'نوع الفضة مطلوب' });
-      if (!v.silverPricePerGram) {
-        ctx.addIssue({ code: 'custom', path: ['silverPricePerGram'], message: 'سعر جرام الفضة مطلوب' });
-      }
     }
   });
 

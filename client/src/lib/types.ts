@@ -121,6 +121,8 @@ export interface DashboardSupplier {
   invoicesCount: number
   advances: number
   paidEgpValue: number
+  paidMoney: number
+  paidSilverGrams: number
   byMethod: Record<string, { amount: number; egpValue: number }>
 }
 
