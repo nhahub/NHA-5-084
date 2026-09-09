@@ -106,12 +106,13 @@ export async function moveSilver(
  * متوسط سعر شراء الجرام للفرع حسب النوع:
  * - MEN / WOMEN ← أسطر فواتير الموردين (price ÷ weight)
  * - SCRAP       ← مشتريات الكسر (price ÷ refinedWeight)
- * - BULLION     ← سجلات شراء السبائك (price ÷ الوزن المحيَّف)؛ فإن خلت، يعكس متوسط الكسر
+ * - BULLION     ← سجلات شراء السبائك (price ÷ الوزن المحيَّف) فقط — بلا أي ربط بمتوسط الكسر
  */
 export async function getAvgCostByType(tx: Tx, branchId: number, type: SilverType): Promise<number> {
   let effective = type;
 
-  // السبائك: متوسط سعر شراء السبائك المُسجَّل (الوزن المرجّح) — عند عدم وجود سجل، يُستخدم متوسط الكسر
+  // السبائك: متوسط سعر شراء السبائك المُسجَّل (الوزن المرجّح) — يعتمد فقط على ما يسجله الأدمن
+  // (شراء إضافة بسعر الجرام) ولا يتأثر أبدًا بمتوسط الكسر؛ بدون سجلات → 0
   if (type === SilverType.BULLION) {
     const purchases = await tx.bullionPurchase.findMany({
       where: { branchId },
@@ -125,7 +126,7 @@ export async function getAvgCostByType(tx: Tx, branchId: number, type: SilverTyp
       refinedSum += refineBullion(original);
     }
     if (refinedSum > 0) return priceSum / refinedSum;
-    effective = SilverType.SCRAP;
+    return 0;
   }
 
   if (effective === SilverType.SCRAP) {
