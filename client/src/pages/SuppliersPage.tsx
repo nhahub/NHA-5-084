@@ -72,12 +72,16 @@ const PAYMENT_LABELS: Record<SupplierPaymentMethod, string> = {
   SILVER: 'فضة',
 }
 
-const SILVER_TYPE_LABELS: Record<SilverSource, string> = {
+const SILVER_TYPE_LABELS: Record<string, string> = {
   MEN: 'رجالي',
   WOMEN: 'حريمي',
   KASR: 'كسر',
+  SCRAP: 'كسر',
   BULLION: 'سبائك',
 }
+
+const apiSilverType = (t: SilverSource): 'MEN' | 'WOMEN' | 'SCRAP' | 'BULLION' =>
+  t === 'KASR' ? 'SCRAP' : t
 
 interface PaymentRow {
   method: SupplierPaymentMethod
@@ -497,7 +501,7 @@ function AddInvoiceDialog({
             ? {
                 method: advanceRow.method,
                 amount: Number(advanceRow.amount),
-                silverType: advanceRow.method === 'SILVER' ? advanceRow.silverType : undefined,
+                silverType: advanceRow.method === 'SILVER' ? apiSilverType(advanceRow.silverType) : undefined,
                 usdRate: advanceRow.method === 'USD' ? Number(advanceRow.usdRate) : undefined,
                 silverPricePerGram: advanceRow.method === 'SILVER' ? Number(advanceRow.silverPricePerGram) : undefined,
               }
@@ -760,7 +764,7 @@ function PaymentDialog({
         payments: rows.map((p) => ({
           method: p.method,
           amount: Number(p.amount),
-          silverType: p.method === 'SILVER' ? p.silverType : undefined,
+          silverType: p.method === 'SILVER' ? apiSilverType(p.silverType) : undefined,
           usdRate: p.method === 'USD' ? Number(p.usdRate) : undefined,
           silverPricePerGram: p.method === 'SILVER' ? Number(p.silverPricePerGram) : undefined,
         })),
