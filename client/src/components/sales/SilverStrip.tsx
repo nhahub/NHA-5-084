@@ -1,5 +1,6 @@
 import { memo } from 'react'
 import { Stagger, StaggerItem } from '@/components/motion'
+import { AnimatedNumber } from '@/components/AnimatedNumber'
 import { fmt, round3 } from '@/utils/sales'
 import type { Silver } from '@/lib/types'
 
@@ -44,7 +45,7 @@ export const SilverStrip = memo(function SilverStrip({
               {r.label}
             </p>
             <p dir="ltr" className="text-base font-bold tabular-nums">
-              {fmt(r.value)}{' '}
+              <AnimatedNumber value={r.value} format={fmt} />{' '}
               <span className="text-[10px] font-normal text-muted-foreground">
                 جم
               </span>

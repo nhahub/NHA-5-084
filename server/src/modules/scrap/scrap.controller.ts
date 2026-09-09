@@ -6,6 +6,24 @@ import { emitToBranch } from '../../lib/socket.js';
 import { round2, round3, refineWeight, moveSilver, getAvgCostByType } from '../../lib/silver.js';
 import type { CreateScrapPurchaseInput, CreateScrapDeliveryInput } from './scrap.schema.js';
 
+async function broadcastSilver(branchId: number, types: SilverType[]): Promise<void> {
+  const set = new Set<string>(types);
+  if (set.size === 0) return;
+  const stocks = await prisma.silverStock.findMany({ where: { branchId } });
+  for (const s of stocks) {
+    if (set.has(s.type)) {
+      emitToBranch(branchId, 'silver-stock:updated', {
+        id: s.id,
+        branchId: s.branchId,
+        type: s.type,
+        currentGrams: s.currentGrams.toNumber(),
+        minStockGrams: s.minStockGrams.toNumber(),
+        low: s.currentGrams.lessThan(s.minStockGrams),
+      });
+    }
+  }
+}
+
 const PURCHASE_INCLUDE = {
   payments: true,
   items: true,
@@ -116,6 +134,7 @@ export async function createScrapPurchase(req: Request, res: Response): Promise<
   });
 
   emitToBranch(branchId, 'scrap:created', { purchase: serializeScrapPurchase(purchase) });
+  await broadcastSilver(branchId, [SilverType.SCRAP]);
   res.status(201).json({ purchase: serializeScrapPurchase(purchase) });
 }
 
@@ -301,6 +320,7 @@ export async function createScrapDelivery(req: Request, res: Response): Promise<
   });
 
   emitToBranch(branchId, 'scrap:delivered', { delivery: serializeScrapDelivery(delivery) });
+  await broadcastSilver(branchId, [sourceType as SilverType]);
   res.status(201).json({ delivery: serializeScrapDelivery(delivery) });
 }
 

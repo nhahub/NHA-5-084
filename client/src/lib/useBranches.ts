@@ -46,13 +46,20 @@ export function useBranches() {
     const onBranchDeleted = (p: { id: number }) =>
       setBranches((prev) => prev.filter((x) => x.id !== p.id))
 
+    // تغيّر في السبائك (بيع/تحويل/إضافة/حذف): البولي-ishجrams يأتي من /branches فقط → أعد الجلب
+    const onBullion = (p: { branchId?: number }) => {
+      if (p.branchId != null) refresh()
+    }
+
     s.on(EVENTS.SILVER_STOCK_UPDATED, onSilver)
+    s.on(EVENTS.BULLION_UPDATED, onBullion)
     s.on(EVENTS.BRANCH_CREATED, onBranchCreated)
     s.on(EVENTS.BRANCH_UPDATED, onBranchUpdated)
     s.on(EVENTS.BRANCH_DELETED, onBranchDeleted)
     s.on(EVENTS.USER_UPDATED, refresh)
     return () => {
       s.off(EVENTS.SILVER_STOCK_UPDATED, onSilver)
+      s.off(EVENTS.BULLION_UPDATED, onBullion)
       s.off(EVENTS.BRANCH_CREATED, onBranchCreated)
       s.off(EVENTS.BRANCH_UPDATED, onBranchUpdated)
       s.off(EVENTS.BRANCH_DELETED, onBranchDeleted)

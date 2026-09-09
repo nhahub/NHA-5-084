@@ -7,6 +7,34 @@ import { getIo, emitToBranch } from '../../lib/socket.js';
 import { round2, round3, moveSilver } from '../../lib/silver.js';
 import type { SupplierPaymentInput, CreateInvoiceInput } from './supplier-invoices.schema.js';
 
+type StockBcast = Map<number, Set<string>>;
+
+function markStock(byBranch: StockBcast, branchId: number, type: string): void {
+  let set = byBranch.get(branchId);
+  if (!set) {
+    set = new Set();
+    byBranch.set(branchId, set);
+  }
+  set.add(type);
+}
+
+async function broadcastSilverStocks(byBranch: StockBcast): Promise<void> {
+  if (byBranch.size === 0) return;
+  const stocks = await prisma.silverStock.findMany({ where: { branchId: { in: [...byBranch.keys()] } } });
+  for (const s of stocks) {
+    if (byBranch.get(s.branchId)?.has(s.type)) {
+      emitToBranch(s.branchId, 'silver-stock:updated', {
+        id: s.id,
+        branchId: s.branchId,
+        type: s.type,
+        currentGrams: s.currentGrams.toNumber(),
+        minStockGrams: s.minStockGrams.toNumber(),
+        low: s.currentGrams.lessThan(s.minStockGrams),
+      });
+    }
+  }
+}
+
 const INVOICE_INCLUDE = {
   supplier: { select: { id: true, name: true } },
   branch: { select: { id: true, name: true } },
@@ -194,6 +222,8 @@ export async function createInvoice(req: Request, res: Response): Promise<void> 
     }
   }
 
+  const affectedStocks: StockBcast = new Map();
+
   const invoice = await resilientTransaction(async (tx) => {
     // الاستلام يزيد المخزون أولًا حتى تتوفر تغطية دفعات الفضة
     let itemNet: Record<SilverType, number> = {} as never;
@@ -269,6 +299,7 @@ export async function createInvoice(req: Request, res: Response): Promise<void> 
     for (const [typeRaw, grams] of Object.entries(itemNet)) {
       const type = typeRaw as SilverType;
       if (grams > 0) {
+        markStock(affectedStocks, branchId, type);
         await moveSilver(tx, {
           branchId,
           type,
@@ -284,6 +315,7 @@ export async function createInvoice(req: Request, res: Response): Promise<void> 
     for (const [typeRaw, grams] of silverOut.entries()) {
       const type = typeRaw as SilverType;
       if (grams > 0) {
+        markStock(affectedStocks, branchId, type);
         await moveSilver(tx, {
           branchId,
           type,
@@ -306,6 +338,7 @@ export async function createInvoice(req: Request, res: Response): Promise<void> 
   const serialized = serializeInvoice(invoice);
   emitToBranch(branchId, 'invoice:created', { invoice: serialized });
   getIo().emit('suppliers:updated', {});
+  await broadcastSilverStocks(affectedStocks);
 
   res.status(201).json({ invoice: serialized });
 }
@@ -315,6 +348,7 @@ export async function createInvoice(req: Request, res: Response): Promise<void> 
 export async function addInvoicePayments(req: Request, res: Response): Promise<void> {
   const invoiceId = Number(req.params.invoiceId);
   const { payments } = req.body as { payments: SupplierPaymentInput[] };
+  const affectedStocks: StockBcast = new Map();
 
   await resilientTransaction(async (tx) => {
     // قفل الصف قبل قراءة المتبقي: يمنع دفعتين متزامنتين على نفس الفاتورة من رؤية نفس المتبقي (سباق السداد الزائد)
@@ -382,6 +416,7 @@ export async function addInvoicePayments(req: Request, res: Response): Promise<v
 
     for (const p of payments) {
       if (p.method === 'SILVER' && p.silverType) {
+        markStock(affectedStocks, invoice.branch.id, p.silverType);
         await moveSilver(tx, {
           branchId: invoice.branch.id,
           type: p.silverType as SilverType,
@@ -403,6 +438,7 @@ export async function addInvoicePayments(req: Request, res: Response): Promise<v
 
   emitToBranch(serialized.branchId, 'invoice:paid', { invoice: serialized });
   getIo().emit('suppliers:updated', {});
+  await broadcastSilverStocks(affectedStocks);
   res.json({ invoice: serialized });
 }
 
@@ -451,6 +487,7 @@ export async function deleteInvoice(req: Request, res: Response): Promise<void> 
   const invoiceId = Number(req.params.invoiceId);
   const invoice = await prisma.supplierInvoice.findUnique({ where: { id: invoiceId } });
   if (!invoice) throw new AppError(404, 'الفاتورة غير موجودة');
+  const affectedStocks: StockBcast = new Map();
 
   await resilientTransaction(async (tx) => {
     // قفل صف الفاتورة: يمنع سدادًا متزامنًا أثناء الحذف (سباق على الأرصدة/المتبقي)
@@ -466,6 +503,7 @@ export async function deleteInvoice(req: Request, res: Response): Promise<void> 
 
     for (const m of movements) {
       // عكس عكسيًا: ما أضافته الفاتورة يُخصم، وما سددته الفضة يُعاد
+      markStock(affectedStocks, m.branchId, m.type);
       await moveSilver(tx, {
         branchId: m.branchId,
         type: m.type,
@@ -481,6 +519,7 @@ export async function deleteInvoice(req: Request, res: Response): Promise<void> 
   });
 
   getIo().emit('suppliers:updated', {});
+  await broadcastSilverStocks(affectedStocks);
   res.json({ message: 'تم حذف الفاتورة نهائيًا' });
 }
 
