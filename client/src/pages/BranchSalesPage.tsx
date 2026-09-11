@@ -720,7 +720,7 @@ export default function BranchSalesPage() {
       {expectedProfit != null && (
         <div className="flex items-center justify-between rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
           <span className="font-medium text-primary">
-            الربح المتوقع (متوسط سعر الجرام)
+            الربح المتوقع
           </span>
           <b dir="ltr" className="tabular-nums text-primary">
             {fmt(expectedProfit)} جنيه
