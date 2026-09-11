@@ -920,14 +920,37 @@ async function runDeleteMany(exec: Exec, model: ModelDef, args: any): Promise<{ 
 async function runCreateMany(exec: Exec, model: ModelDef, args: any): Promise<{ count: number }> {
   const data = args?.data ?? [];
   if (!data.length) return { count: 0 };
-  const first = resolveInsertColumns(model, data[0]);
-  const rows: any[][] = [];
-  for (const item of data) {
+
+  // صفوف createMany قد تختلف في مفاتيحها (مثل دفع فاتورة بأكثر من طريقة:
+  // صف EGP بدون silverType، صف SILVER بدون usdRate...) — نبني اتحاد الأعمدة
+  // بترتيب الظهور الأول، والقيمة الناقصة تُدخل NULL بدلًا من إعطاب عدد الأعمدة.
+  const colList: string[] = [];
+  const seen = new Set<string>();
+  const resolved = data.map((item) => {
     const r = resolveInsertColumns(model, item);
-    rows.push(r.cols.map((c) => item[Object.entries(model.fields).find(([, f]) => f.c === c)?.[0] ?? '']));
+    for (const c of r.cols) {
+      if (!seen.has(c)) {
+        seen.add(c);
+        colList.push(c);
+      }
+    }
+    return r;
+  });
+
+  const vals: any[] = [];
+  const tuples: string[] = [];
+  for (const r of resolved) {
+    const rowVals: any[] = [];
+    for (const c of colList) {
+      const idx = r.cols.indexOf(c);
+      rowVals.push(idx >= 0 ? r.vals[idx] : null);
+    }
+    vals.push(...rowVals);
+    tuples.push(`(${rowVals.map(() => '?').join(', ')})`);
   }
-  const sql = `INSERT INTO ${model.table} (${first.cols.join(', ')}) VALUES ${rows.map((r) => `(${r.map(() => '?').join(', ')})`).join(', ')}`;
-  const result: any = await exec(sql, rows.flat().map(ph));
+
+  const sql = `INSERT INTO ${model.table} (${colList.join(', ')}) VALUES ${tuples.join(', ')}`;
+  const result: any = await exec(sql, vals.map(ph));
   return { count: Number(result.affectedRows ?? 0) };
 }
 
