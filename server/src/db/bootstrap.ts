@@ -603,6 +603,36 @@ export async function initDb(): Promise<void> {
   } else {
     await seed();
   }
+
+  // الإنتاج: مهما كان وضع الأدمن (موجود/البذر لم يجرِ/الباسورد اتغير من الواجهة)، نضمن أن
+  // باسورد الأدمن الرئيسي يساوي ADMIN_INITIAL_PASSWORD في كل إقلاع — الباسورد الفعلي
+  // الوحيد المعتمد من الأدمن موجود دائمًا في متغيرات البيئة. لو الأدمن غير موجود يُنشأ.
+  if (isProduction) {
+    const adminHash = await bcrypt.hash(adminPassword, 12);
+    const mainBranch = await prisma.branch.findFirst({
+      orderBy: { id: 'asc' },
+      select: { id: true },
+    });
+    await prisma.user.upsert({
+      where: { phone: adminPhone },
+      update: {
+        passwordHash: adminHash,
+        name: 'مدير النظام',
+        role: Role.ADMIN,
+        isActive: true,
+        ...(mainBranch ? { branchId: mainBranch.id } : {}),
+      },
+      create: {
+        phone: adminPhone,
+        passwordHash: adminHash,
+        name: 'مدير النظام',
+        role: Role.ADMIN,
+        isActive: true,
+        ...(mainBranch ? { branchId: mainBranch.id } : {}),
+      },
+    });
+    console.log(`🔑 تم ضبط باسورد الأدمن الرئيسي (${adminPhone}) من ADMIN_INITIAL_PASSWORD`);
+  }
 }
 
 // يُحذف كل جداول التطبيق (حتى القديمة/المنفصلة مثل ابنة Prisma السابقة) ثم تُعاد بناؤها
