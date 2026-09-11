@@ -62,12 +62,7 @@ export const HistoryList = memo(function HistoryList({
         const isReserved = s.status === "RESERVED";
         const isReturned = s.status === "RETURNED";
         const profit = s.items
-          .filter(
-            (i) =>
-              !i.returned &&
-              (i.category.categoryType === "ITEM" ||
-                i.category.categoryType === "BULLION"),
-          )
+          .filter((i) => !i.returned)
           .reduce((a, i) => a + (i.profit ?? 0), 0);
         return (
           <section key={s.id} className={`${cardCls} overflow-hidden`}>

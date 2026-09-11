@@ -64,6 +64,9 @@ export const createSaleSchema = z
       ) {
         ctx.addIssue({ code: 'custom', path: ['items', i, 'workshopShare'], message: 'نصيب الورشة أكبر من سعر العمل' });
       }
+      if (!isBullion && !it.itemType && !(it.workshopShare != null && it.workshopShare > 0)) {
+        ctx.addIssue({ code: 'custom', path: ['items', i, 'workshopShare'], message: 'نصيب الورشة مطلوب حتى يُخصم من فلوس العميل ولا يدخل كله ربح' });
+      }
     }
   });
 

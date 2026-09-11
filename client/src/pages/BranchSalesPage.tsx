@@ -346,6 +346,10 @@ export default function BranchSalesPage() {
           return;
         }
         const share = Number(workshopShare) || 0;
+        if (!(share > 0)) {
+          toast.error("أدخل نصيب الورشة — المبلغ المستحق للورشة من الفلوس اللي دفعها العميل");
+          return;
+        }
         if (share > p) {
           toast.error("نصيب الورشة أكبر من سعر العمل");
           return;
@@ -1198,7 +1202,7 @@ export default function BranchSalesPage() {
                       {typeKey === "workshop" && (
                         <div className="space-y-1.5">
                           <label htmlFor="ws" className={labelCls}>
-                            نصيب الورشة
+                            نصيب الورشة (مطلوب)
                           </label>
                           <input
                             id="ws"
@@ -1208,7 +1212,7 @@ export default function BranchSalesPage() {
                             min={0}
                             step="0.01"
                             className={inputCls}
-                            placeholder="0.00"
+                            placeholder="المبلغ المستحق للورشة"
                             value={workshopShare}
                             onChange={(e) => setWorkshopShare(e.target.value)}
                           />
