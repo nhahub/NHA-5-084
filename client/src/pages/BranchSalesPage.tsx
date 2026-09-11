@@ -346,10 +346,6 @@ export default function BranchSalesPage() {
           return;
         }
         const share = Number(workshopShare) || 0;
-        if (!(share > 0)) {
-          toast.error("أدخل نصيب الورشة — المبلغ المستحق للورشة من الفلوس اللي دفعها العميل");
-          return;
-        }
         if (share > p) {
           toast.error("نصيب الورشة أكبر من سعر العمل");
           return;
@@ -435,6 +431,7 @@ export default function BranchSalesPage() {
       bullionPick,
       bullionCount,
       bullionPpg,
+      workshopShare,
     ],
   );
 
