@@ -131,8 +131,8 @@ export async function getRevenueByCategory(req: Request, res: Response): Promise
   ]);
 
   // توزيع ربح المبيعات على نوع الفضة (رجالي / حريمي / كسر / سبائك) حسب itemType
-  type ProfitType = 'MEN' | 'WOMEN' | 'KASR' | 'BULLION';
-  const typeOfItem = (itemType: SilverType | null): ProfitType | null => {
+  type ProfitType = 'MEN' | 'WOMEN' | 'KASR' | 'BULLION' | 'WORKSHOP';
+  const typeOfItem = (itemType: SilverType | null): ProfitType => {
     switch (itemType) {
       case SilverType.MEN:
         return 'MEN';
@@ -143,18 +143,18 @@ export async function getRevenueByCategory(req: Request, res: Response): Promise
       case SilverType.BULLION:
         return 'BULLION';
       default:
-        return null; // عمل ورشة — يُحسب في الإجمالي فقط
+        return 'WORKSHOP';
     }
   };
 
-  const byType: Record<ProfitType, number> = { MEN: 0, WOMEN: 0, KASR: 0, BULLION: 0 };
+  const byType: Record<ProfitType, number> = { MEN: 0, WOMEN: 0, KASR: 0, BULLION: 0, WORKSHOP: 0 };
   const dailyMap = new Map<
     string,
-    { MEN: number; WOMEN: number; KASR: number; BULLION: number; total: number }
+    { MEN: number; WOMEN: number; KASR: number; BULLION: number; WORKSHOP: number; total: number }
   >();
 
   const bump = (key: string, type: ProfitType | null, profit: number) => {
-    const cur = dailyMap.get(key) ?? { MEN: 0, WOMEN: 0, KASR: 0, BULLION: 0, total: 0 };
+    const cur = dailyMap.get(key) ?? { MEN: 0, WOMEN: 0, KASR: 0, BULLION: 0, WORKSHOP: 0, total: 0 };
     cur.total = round2(cur.total + profit);
     if (type) {
       byType[type] = round2(byType[type] + profit);

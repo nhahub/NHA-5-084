@@ -84,6 +84,7 @@ function ProfitPanel({
             <option value="WOMEN">حريمي</option>
             <option value="BULLION">سبائك</option>
             <option value="KASR">كسر</option>
+            <option value="WORKSHOP">ورشة</option>
           </select>
         </div>
       </section>
@@ -135,8 +136,8 @@ function ProfitPanel({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-        {(["MEN", "WOMEN", "BULLION", "KASR"] as ProfitType[]).map((t) => (
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+        {(["MEN", "WOMEN", "BULLION", "KASR", "WORKSHOP"] as ProfitType[]).map((t) => (
           <div
             key={t}
             className="min-w-0 overflow-hidden rounded-xl border bg-muted/40 px-4 py-3"
@@ -192,6 +193,7 @@ function ProfitPanel({
                       </th>
                       <th className="px-3 py-2 text-start font-medium">سبائك</th>
                       <th className="px-3 py-2 text-start font-medium">كسر</th>
+                      <th className="px-3 py-2 text-start font-medium">ورشة</th>
                     </>
                   )}
                   <th className="px-3 py-2 text-start font-medium">الإجمالي</th>
@@ -228,6 +230,12 @@ function ProfitPanel({
                           className={`px-3 py-2 tabular-nums ${profitCls(row.KASR)}`}
                         >
                           {fmt(row.KASR)}
+                        </td>
+                        <td
+                          dir="ltr"
+                          className={`px-3 py-2 tabular-nums ${profitCls(row.WORKSHOP)}`}
+                        >
+                          {fmt(row.WORKSHOP)}
                         </td>
                       </>
                     )}

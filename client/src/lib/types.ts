@@ -351,7 +351,7 @@ export interface ReportSummary {
   net: number
 }
 
-export type ProfitType = 'MEN' | 'WOMEN' | 'KASR' | 'BULLION'
+export type ProfitType = 'MEN' | 'WOMEN' | 'KASR' | 'BULLION' | 'WORKSHOP'
 
 export interface ProfitReport {
   totalProfit: number

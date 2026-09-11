@@ -75,6 +75,7 @@ export const PROFIT_TYPE_LABELS: Record<'all' | ProfitType, string> = {
   WOMEN: 'حريمي',
   KASR: 'كسر',
   BULLION: 'سبائك',
+  WORKSHOP: 'ورشة',
 }
 
 export const PROFIT_TYPE_COLORS: Record<ProfitType, string> = {
@@ -82,6 +83,7 @@ export const PROFIT_TYPE_COLORS: Record<ProfitType, string> = {
   WOMEN: 'text-emerald-600 dark:text-emerald-400',
   KASR: 'text-amber-600 dark:text-amber-400',
   BULLION: 'text-violet-600 dark:text-violet-400',
+  WORKSHOP: 'text-blue-600 dark:text-blue-400',
 }
 
 export type ReportPeriodKey = 'day' | 'month' | 'year' | 'range'
