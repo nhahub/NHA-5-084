@@ -427,8 +427,8 @@ const branchesData = [
   { name: 'وسط البلد', address: 'وسط البلد، القاهرة', phone: '022334455' },
 ];
 
-const SILVER_TYPES = [SilverType.MEN, SilverType.WOMEN, SilverType.SCRAP, SilverType.BULLION];
-const MIN_STOCK: Record<string, number> = {
+export const SILVER_TYPES = [SilverType.MEN, SilverType.WOMEN, SilverType.SCRAP, SilverType.BULLION];
+export const MIN_STOCK: Record<string, number> = {
   [SilverType.MEN]: 1000,
   [SilverType.WOMEN]: 1000,
   [SilverType.SCRAP]: 500,
@@ -579,8 +579,46 @@ async function seed(): Promise<void> {
   console.log('✅ Seed complete');
 }
 
+/**
+ * بذر "البداية النظيفة": ينشئ الأدمن + أنواع الأصناف الأساسية (رجالي/حريمي/ورشة) فقط،
+ * دون أي فروع أو أصناف أو موردين أو أرصدة فضة — يُبنى كل شيء من الواجهة لاحقًا.
+ */
+async function seedMinimal(): Promise<void> {
+  const typeMap: Record<string, number> = {};
+  for (const t of itemTypesData) {
+    const created = await prisma.itemType.upsert({ where: { slug: t.slug }, update: { name: t.name }, create: t });
+    typeMap[t.slug] = created.id;
+  }
+
+  const passwordHash = await bcrypt.hash(adminPassword, 12);
+  await prisma.user.upsert({
+    where: { phone: adminPhone },
+    update: { name: 'مدير النظام', role: Role.ADMIN, branchId: null },
+    create: { phone: adminPhone, passwordHash, name: 'مدير النظام', role: Role.ADMIN, branchId: null },
+  });
+
+  console.log(`  أنواع الأصناف: ${itemTypesData.map((t) => t.name).join('، ')}`);
+  console.log(`  admin: ${adminPhone} (كلمة المرور من ADMIN_INITIAL_PASSWORD)`);
+  console.log('  لا فروع/أصناف/موردين/أرصدة — تُبنى من الواجهة بعد الدخول');
+  console.log('✅ Minimal seed complete');
+}
+
 /** تهيئة قاعدة البيانات عند إقلاع الخادم — تدعم إعادة التشغيل */
 export async function initDb(): Promise<void> {
+  // وضع "البداية النظيفة": فرض صريح يمسح كل الجداول ويبذر الأدمن + أنواع الأصناف فقط.
+  // يعمل في الإنتاج، لكن يجب حذف المتغير بعد أول إقلاع وإلا يتكرر المسح في كل تشغيل.
+  const minimalReset = ['1', 'true', 'yes', 'on'].includes(
+    String(process.env.RESET_SCHEMA_MINIMAL ?? '').toLowerCase(),
+  );
+  if (minimalReset) {
+    console.warn('🧨 RESET_SCHEMA_MINIMAL=1 — سيتم حذف جميع الجداول وإعادة بنائها (كل بيانات قاعدة البيانات ستُفقد).');
+    console.warn('   ⚠️ مهم جدًا: احذف المتغير بعد أول إقلاع — وإلا سيتكرر المسح في كل تشغيل (يُعاد البذر من الصفر).');
+    await resetDb();
+    await ensureSchema();
+    await seedMinimal();
+    return;
+  }
+
   const wantReset = ['1', 'true', 'yes', 'on'].includes(String(process.env.RESET_SCHEMA ?? '').toLowerCase());
   if (wantReset) {
     // حماية الإنتاج: RESET_SCHEMA يمسح كل البيانات — يُتجاهل في الإنتاج إلا مع تأكيد صريح

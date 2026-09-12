@@ -5,6 +5,7 @@ import { prisma } from '../../lib/prisma.js';
 import { emitToBranch, emitToAdmins } from '../../lib/socket.js';
 import { audit } from '../../lib/audit.js';
 import { moveSilver, getAvgCostByType, round2, round3 } from '../../lib/silver.js';
+import { MIN_STOCK, SILVER_TYPES } from '../../db/bootstrap.js';
 
 export async function listBranches(req: Request, res: Response): Promise<void> {
   const isAdmin = req.user!.role === 'ADMIN';
@@ -118,6 +119,18 @@ export async function createBranch(req: Request, res: Response): Promise<void> {
 
   const branch = await prisma.branch.create({
     data: { name, address, phone },
+  });
+
+  // أنشئ أرصدة الفضة الافتراضية للفرع الجديد مباشرة (نفس منطق البذر) — حتى يعمل
+  // تعديل الرصيد اليدوي والتحويلات والبيع فورًا دون انتظار أول حركة فضة.
+  await prisma.silverStock.createMany({
+    data: SILVER_TYPES.map((type) => ({
+      branchId: branch.id,
+      type,
+      currentGrams: 0,
+      minStockGrams: MIN_STOCK[type],
+    })),
+    skipDuplicates: true,
   });
 
   emitToAdmins('branch:created', { id: branch.id, name: branch.name });
