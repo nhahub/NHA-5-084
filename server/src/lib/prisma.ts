@@ -72,7 +72,7 @@ export type Role = (typeof Role)[keyof typeof Role];
 export const PaymentMethod = { CASH: 'CASH', CARD: 'CARD', WALLET: 'WALLET', TRANSFER: 'TRANSFER' } as const;
 export type PaymentMethod = (typeof PaymentMethod)[keyof typeof PaymentMethod];
 
-export const ExpenseType = { RENT: 'RENT', ELECTRICITY: 'ELECTRICITY', WATER: 'WATER', CLEANING: 'CLEANING', POLISHING: 'POLISHING', DAILY: 'DAILY', OTHER: 'OTHER' } as const;
+export const ExpenseType = { RENT: 'RENT', ELECTRICITY: 'ELECTRICITY', WATER: 'WATER', CLEANING: 'CLEANING', POLISHING: 'POLISHING', DAILY: 'DAILY', OTHER: 'OTHER', GOAL: 'GOAL' } as const;
 export type ExpenseType = (typeof ExpenseType)[keyof typeof ExpenseType];
 
 export const SilverType = { MEN: 'MEN', WOMEN: 'WOMEN', SCRAP: 'SCRAP', BULLION: 'BULLION' } as const;
@@ -85,7 +85,7 @@ export const MovementReason = {
   SALE: 'SALE', SALE_RETURN: 'SALE_RETURN', SCRAP_IN: 'SCRAP_IN', DELIVERY_OUT: 'DELIVERY_OUT',
   SUPPLIER_INVOICE_IN: 'SUPPLIER_INVOICE_IN', SUPPLIER_PAYMENT_OUT: 'SUPPLIER_PAYMENT_OUT',
   TRANSFER_IN: 'TRANSFER_IN', TRANSFER_OUT: 'TRANSFER_OUT', CONVERSION_IN: 'CONVERSION_IN',
-  CONVERSION_OUT: 'CONVERSION_OUT', MANUAL: 'MANUAL',
+  CONVERSION_OUT: 'CONVERSION_OUT', MANUAL: 'MANUAL', ALLOCATE: 'ALLOCATE',
 } as const;
 export type MovementReason = (typeof MovementReason)[keyof typeof MovementReason];
 
@@ -170,6 +170,14 @@ export namespace Prisma {
   export type SupplierInvoiceItemWhereInput = Record<string, any>;
   export type SilverStockWhereInput = Record<string, any>;
   export type SilverTransferWhereInput = Record<string, any>;
+  export type GoalWhereInput = Record<string, any>;
+  export type GoalInclude = Record<string, any>;
+  export type GoalGetPayload<T = any> = T & any;
+  export type GoalPaymentWhereInput = Record<string, any>;
+  export type GoalPaymentInclude = Record<string, any>;
+  export type GoalHistoryWhereInput = Record<string, any>;
+  export type GoalTypeWhereInput = Record<string, any>;
+  export type GoalTypeInclude = Record<string, any>;
 }
 
 // ════════════════════════ ميتاداتا المخطط ════════════════════════
@@ -195,7 +203,7 @@ interface ModelDef {
 const M: Record<string, ModelDef> = {
   branch: {
     table: 'branches', pk: 'id',
-    fields: { id: { c: 'id' }, name: { c: 'name' }, address: { c: 'address' }, phone: { c: 'phone' }, createdAt: { c: 'created_at' }, updatedAt: { c: 'updated_at' } },
+    fields: { id: { c: 'id' }, name: { c: 'name' }, address: { c: 'address' }, phone: { c: 'phone' }, branchOrder: { c: 'branch_order' }, createdAt: { c: 'created_at' }, updatedAt: { c: 'updated_at' } },
     unique: [['id'], ['name']],
     rel: {
       silverStocks: { m: 'silverStock', join: 'silver_stocks.branch_id = branches.id' },
@@ -203,14 +211,15 @@ const M: Record<string, ModelDef> = {
       users: { m: 'user', join: 'users.branch_id = branches.id' },
       sales: { m: 'sale', join: 'sales.branch_id = branches.id' },
       expenses: { m: 'expense', join: 'expenses.branch_id = branches.id' },
-      suppliers: { m: 'supplier', join: 'suppliers.branch_id = branches.id' },
       scrapPurchases: { m: 'scrapPurchase', join: 'scrap_purchases.branch_id = branches.id' },
       scrapDeliveries: { m: 'scrapDelivery', join: 'scrap_deliveries.branch_id = branches.id' },
+      categoryGrams: { m: 'silverCategoryGrams', join: 'silver_category_grams.branch_id = branches.id' },
       supplierInvoices: { m: 'supplierInvoice', join: 'supplier_invoices.branch_id = branches.id' },
       bullionPurchases: { m: 'bullionPurchase', join: 'bullion_purchases.branch_id = branches.id' },
       silverMovements: { m: 'silverMovement', join: 'silver_movements.branch_id = branches.id' },
       payments: { m: 'payment', join: 'payments.branch_id = branches.id' },
       conversions: { m: 'silverConversion', join: 'silver_conversions.branch_id = branches.id' },
+      goals: { m: 'goal', join: 'branch_goals.branch_id = branches.id' },
     },
   },
   user: {
@@ -233,10 +242,9 @@ const M: Record<string, ModelDef> = {
   },
   supplier: {
     table: 'suppliers', pk: 'id',
-    fields: { id: { c: 'id' }, name: { c: 'name' }, phone: { c: 'phone' }, address: { c: 'address' }, branchId: { c: 'branch_id' }, createdAt: { c: 'created_at' }, updatedAt: { c: 'updated_at' } },
+    fields: { id: { c: 'id' }, name: { c: 'name' }, phone: { c: 'phone' }, address: { c: 'address' }, createdAt: { c: 'created_at' }, updatedAt: { c: 'updated_at' } },
     unique: [['id'], ['phone']],
     rel: {
-      branch: { m: 'branch', join: 'branches.id = suppliers.branch_id' },
       invoices: { m: 'supplierInvoice', join: 'supplier_invoices.supplier_id = suppliers.id' },
     },
   },
@@ -254,13 +262,31 @@ const M: Record<string, ModelDef> = {
   },
   silverStock: {
     table: 'silver_stocks', pk: 'id',
-    fields: { id: { c: 'id' }, branchId: { c: 'branch_id' }, type: { c: 'type' }, currentGrams: { c: 'current_grams', d: 1 }, minStockGrams: { c: 'min_stock_grams', d: 1 }, createdAt: { c: 'created_at' }, updatedAt: { c: 'updated_at' } },
+    fields: { id: { c: 'id' }, branchId: { c: 'branch_id' }, type: { c: 'type' }, currentGrams: { c: 'current_grams', d: 1 }, avgPricePerGram: { c: 'avg_price_per_gram', d: 1 }, minStockGrams: { c: 'min_stock_grams', d: 1 }, createdAt: { c: 'created_at' }, updatedAt: { c: 'updated_at' } },
     unique: [['id'], ['branchId', 'type']],
     rel: { branch: { m: 'branch', join: 'branches.id = silver_stocks.branch_id' } },
   },
+  silverCategoryGrams: {
+    table: 'silver_category_grams', pk: 'id',
+    fields: { id: { c: 'id' }, branchId: { c: 'branch_id' }, type: { c: 'type' }, categoryId: { c: 'category_id' }, currentGrams: { c: 'current_grams', d: 1 }, createdAt: { c: 'created_at' }, updatedAt: { c: 'updated_at' } },
+    unique: [['id'], ['branchId', 'type', 'categoryId']],
+    rel: {
+      branch: { m: 'branch', join: 'branches.id = silver_category_grams.branch_id' },
+      category: { m: 'category', join: 'categories.id = silver_category_grams.category_id' },
+    },
+  },
+  silverCaratGrams: {
+    table: 'silver_carat_grams', pk: 'id',
+    fields: { id: { c: 'id' }, branchId: { c: 'branch_id' }, type: { c: 'type' }, carat: { c: 'carat', d: 1 }, categoryId: { c: 'category_id' }, currentGrams: { c: 'current_grams', d: 1 }, createdAt: { c: 'created_at' }, updatedAt: { c: 'updated_at' } },
+    unique: [['id'], ['branchId', 'type', 'carat', 'categoryId']],
+    rel: {
+      branch: { m: 'branch', join: 'branches.id = silver_carat_grams.branch_id' },
+      category: { m: 'category', join: 'categories.id = silver_carat_grams.category_id' },
+    },
+  },
   silverMovement: {
     table: 'silver_movements', pk: 'id',
-    fields: { id: { c: 'id' }, branchId: { c: 'branch_id' }, type: { c: 'type' }, deltaGrams: { c: 'delta_grams', d: 1 }, reason: { c: 'reason' }, docType: { c: 'doc_type' }, docId: { c: 'doc_id' }, userId: { c: 'user_id' }, note: { c: 'note' }, pricePerGram: { c: 'price_per_gram', d: 1 }, createdAt: { c: 'created_at' } },
+    fields: { id: { c: 'id' }, branchId: { c: 'branch_id' }, type: { c: 'type' }, deltaGrams: { c: 'delta_grams', d: 1 }, carat: { c: 'carat', d: 1 }, categoryId: { c: 'category_id' }, refinedWeightGrams: { c: 'refined_weight_grams', d: 1 }, reason: { c: 'reason' }, docType: { c: 'doc_type' }, docId: { c: 'doc_id' }, userId: { c: 'user_id' }, note: { c: 'note' }, pricePerGram: { c: 'price_per_gram', d: 1 }, createdAt: { c: 'created_at' } },
     unique: [['id']],
     rel: { branch: { m: 'branch', join: 'branches.id = silver_movements.branch_id' }, user: { m: 'user', join: 'users.id = silver_movements.user_id' } },
   },
@@ -312,9 +338,45 @@ const M: Record<string, ModelDef> = {
   },
   expense: {
     table: 'expenses', pk: 'id',
-    fields: { id: { c: 'id' }, branchId: { c: 'branch_id' }, userId: { c: 'user_id' }, type: { c: 'type' }, amount: { c: 'amount', d: 1 }, note: { c: 'note' }, occurredAt: { c: 'occurred_at' } },
+    fields: { id: { c: 'id' }, branchId: { c: 'branch_id' }, userId: { c: 'user_id' }, type: { c: 'type' }, amount: { c: 'amount', d: 1 }, note: { c: 'note' }, goalPaymentId: { c: 'goal_payment_id' }, goalName: { c: 'goal_name' }, occurredAt: { c: 'occurred_at' } },
     unique: [['id']],
     rel: { user: { m: 'user', join: 'users.id = expenses.user_id' }, branch: { m: 'branch', join: 'branches.id = expenses.branch_id' } },
+  },
+  goalType: {
+    table: 'branch_goal_types', pk: 'id',
+    fields: { id: { c: 'id' }, name: { c: 'name' }, createdAt: { c: 'created_at' } },
+    unique: [['id'], ['name']],
+    rel: {},
+  },
+  goal: {
+    table: 'branch_goals', pk: 'id',
+    fields: { id: { c: 'id' }, branchId: { c: 'branch_id' }, goalTypeId: { c: 'goal_type_id' }, name: { c: 'name' }, targetAmount: { c: 'target_amount', d: 1 }, isMonthly: { c: 'is_monthly', b: 1 }, dayOfMonth: { c: 'day_of_month' }, deadline: { c: 'deadline' }, cycleNo: { c: 'cycle_no' }, cycleStart: { c: 'cycle_start' }, cycleEnd: { c: 'cycle_end' }, status: { c: 'status' }, deadlineDoneAt: { c: 'deadline_done_at' }, createdAt: { c: 'created_at' }, updatedAt: { c: 'updated_at' } },
+    unique: [['id']],
+    rel: {
+      branch: { m: 'branch', join: 'branches.id = branch_goals.branch_id' },
+      goalType: { m: 'goalType', join: 'branch_goal_types.id = branch_goals.goal_type_id' },
+      payments: { m: 'goalPayment', join: 'branch_goal_payments.goal_id = branch_goals.id' },
+      history: { m: 'goalHistory', join: 'branch_goal_history.goal_id = branch_goals.id' },
+    },
+  },
+  goalPayment: {
+    table: 'branch_goal_payments', pk: 'id',
+    fields: { id: { c: 'id' }, goalId: { c: 'goal_id' }, branchId: { c: 'branch_id' }, cycleNo: { c: 'cycle_no' }, amount: { c: 'amount', d: 1 }, note: { c: 'note' }, userId: { c: 'user_id' }, paidAt: { c: 'paid_at' }, isLate: { c: 'is_late', b: 1 }, lateDays: { c: 'late_days' } },
+    unique: [['id']],
+    rel: {
+      goal: { m: 'goal', join: 'branch_goals.id = branch_goal_payments.goal_id' },
+      branch: { m: 'branch', join: 'branches.id = branch_goal_payments.branch_id' },
+      user: { m: 'user', join: 'users.id = branch_goal_payments.user_id' },
+    },
+  },
+  goalHistory: {
+    table: 'branch_goal_history', pk: 'id',
+    fields: { id: { c: 'id' }, goalId: { c: 'goal_id' }, branchId: { c: 'branch_id' }, cycleNo: { c: 'cycle_no' }, goalName: { c: 'goal_name' }, startedAt: { c: 'started_at' }, completedAt: { c: 'completed_at' }, amount: { c: 'amount', d: 1 }, wasLate: { c: 'was_late', b: 1 }, lateDays: { c: 'late_days' }, createdAt: { c: 'created_at' } },
+    unique: [['id'], ['goalId', 'cycleNo']],
+    rel: {
+      goal: { m: 'goal', join: 'branch_goals.id = branch_goal_history.goal_id' },
+      branch: { m: 'branch', join: 'branches.id = branch_goal_history.branch_id' },
+    },
   },
   scrapPurchase: {
     table: 'scrap_purchases', pk: 'id',
@@ -329,7 +391,7 @@ const M: Record<string, ModelDef> = {
   },
   scrapPurchaseItem: {
     table: 'scrap_purchase_items', pk: 'id',
-    fields: { id: { c: 'id' }, purchaseId: { c: 'purchase_id' }, name: { c: 'name' }, rawWeightGrams: { c: 'raw_weight_grams', d: 1 }, carat: { c: 'carat', d: 1 }, refinedWeightGrams: { c: 'refined_weight_grams', d: 1 }, pricePerGram: { c: 'price_per_gram', d: 1 }, price: { c: 'price', d: 1 } },
+    fields: { id: { c: 'id' }, purchaseId: { c: 'purchase_id' }, name: { c: 'name' }, rawWeightGrams: { c: 'raw_weight_grams', d: 1 }, carat: { c: 'carat', d: 1 }, categoryId: { c: 'category_id' }, refinedWeightGrams: { c: 'refined_weight_grams', d: 1 }, pricePerGram: { c: 'price_per_gram', d: 1 }, price: { c: 'price', d: 1 } },
     unique: [['id']],
     rel: { purchase: { m: 'scrapPurchase', join: 'scrap_purchases.id = scrap_purchase_items.purchase_id' } },
   },
@@ -358,7 +420,7 @@ const M: Record<string, ModelDef> = {
   },
   supplierInvoiceItem: {
     table: 'supplier_invoice_items', pk: 'id',
-    fields: { id: { c: 'id' }, invoiceId: { c: 'invoice_id' }, silverType: { c: 'silver_type' }, weightGrams: { c: 'weight_grams', d: 1 }, pricePerGram: { c: 'price_per_gram', d: 1 }, price: { c: 'price', d: 1 } },
+    fields: { id: { c: 'id' }, invoiceId: { c: 'invoice_id' }, silverType: { c: 'silver_type' }, weightGrams: { c: 'weight_grams', d: 1 }, carat: { c: 'carat', d: 1 }, categoryId: { c: 'category_id' }, refinedWeightGrams: { c: 'refined_weight_grams', d: 1 }, pricePerGram: { c: 'price_per_gram', d: 1 }, price: { c: 'price', d: 1 } },
     unique: [['id']],
     rel: { invoice: { m: 'supplierInvoice', join: 'supplier_invoices.id = supplier_invoice_items.invoice_id' } },
   },
@@ -372,11 +434,21 @@ const M: Record<string, ModelDef> = {
     table: 'supplier_invoice_payments', pk: 'id',
     fields: { id: { c: 'id' }, invoiceId: { c: 'invoice_id' }, method: { c: 'method' }, amount: { c: 'amount', d: 1 }, silverType: { c: 'silver_type' }, usdRate: { c: 'usd_rate', d: 1 }, silverPricePerGram: { c: 'silver_price_per_gram', d: 1 }, egpValue: { c: 'egp_value', d: 1 }, isAdvance: { c: 'is_advance', b: 1 }, remainingBefore: { c: 'remaining_before' }, remainingAfter: { c: 'remaining_after' }, note: { c: 'note' }, createdAt: { c: 'created_at' } },
     unique: [['id']],
-    rel: {},
+    rel: {
+      silverLines: { m: 'supplierInvoiceSilverLine', join: 'supplier_invoice_silver_lines.payment_id = supplier_invoice_payments.id' },
+    },
   },
   supplierInvoiceAdvance: {
     table: 'supplier_invoice_advances', pk: 'id',
     fields: { id: { c: 'id' }, invoiceId: { c: 'invoice_id' }, method: { c: 'method' }, amount: { c: 'amount', d: 1 }, silverType: { c: 'silver_type' }, usdRate: { c: 'usd_rate', d: 1 }, silverPricePerGram: { c: 'silver_price_per_gram', d: 1 }, egpValue: { c: 'egp_value', d: 1 }, note: { c: 'note' }, createdAt: { c: 'created_at' } },
+    unique: [['id']],
+    rel: {
+      silverLines: { m: 'supplierInvoiceSilverLine', join: 'supplier_invoice_silver_lines.advance_id = supplier_invoice_advances.id' },
+    },
+  },
+  supplierInvoiceSilverLine: {
+    table: 'supplier_invoice_silver_lines', pk: 'id',
+    fields: { id: { c: 'id' }, paymentId: { c: 'payment_id' }, advanceId: { c: 'advance_id' }, silverType: { c: 'silver_type' }, categoryId: { c: 'category_id' }, carat: { c: 'carat', d: 1 }, weightGrams: { c: 'weight_grams', d: 1 }, refinedWeightGrams: { c: 'refined_weight_grams', d: 1 }, createdAt: { c: 'created_at' } },
     unique: [['id']],
     rel: {},
   },
@@ -406,13 +478,13 @@ const M: Record<string, ModelDef> = {
   },
   silverTransferLine: {
     table: 'silver_transfer_lines', pk: 'id',
-    fields: { id: { c: 'id' }, transferId: { c: 'transfer_id' }, type: { c: 'type' }, grams: { c: 'grams', d: 1 } },
+    fields: { id: { c: 'id' }, transferId: { c: 'transfer_id' }, type: { c: 'type' }, grams: { c: 'grams', d: 1 }, carat: { c: 'carat', d: 1 } },
     unique: [['id']],
     rel: {},
   },
   silverConversion: {
     table: 'silver_conversions', pk: 'id',
-    fields: { id: { c: 'id' }, branchId: { c: 'branch_id' }, gramsIn: { c: 'grams_in', d: 1 }, toType: { c: 'to_type' }, pricePerGramSource: { c: 'price_per_gram_source', d: 1 }, pricePerGramTarget: { c: 'price_per_gram_target', d: 1 }, createdAt: { c: 'created_at' } },
+    fields: { id: { c: 'id' }, branchId: { c: 'branch_id' }, gramsIn: { c: 'grams_in', d: 1 }, toType: { c: 'to_type' }, carat: { c: 'carat', d: 1 }, pricePerGramSource: { c: 'price_per_gram_source', d: 1 }, pricePerGramTarget: { c: 'price_per_gram_target', d: 1 }, createdAt: { c: 'created_at' } },
     unique: [['id']],
     rel: { branch: { m: 'branch', join: 'branches.id = silver_conversions.branch_id' } },
   },
@@ -450,7 +522,7 @@ const pool: Pool = mysql.createPool(poolConfig());
 
 type Exec = (sql: string, params: any[]) => Promise<any[]>;
 
-const poolExec: Exec = async (sql, params) => {
+export const poolExec: Exec = async (sql, params) => {
   for (let attempt = 1; ; attempt++) {
     try {
       const [rows] = await pool.execute(sql, params);

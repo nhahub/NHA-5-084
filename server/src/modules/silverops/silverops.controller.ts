@@ -4,7 +4,7 @@ import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { emitToBranch, emitToAdmins } from '../../lib/socket.js';
 import { moveSilver } from '../../lib/silver.js';
-import type { ConversionInput, ManualAdjustInput, TransferInput } from './silverops.schema.js';
+import type { ConversionInput, DistributeUnallocatedInput, ManualAdjustInput, TransferInput } from './silverops.schema.js';
 
 /** بث الأرصدة المتأثرة بشكل لحظي للفرع (يصل للأدمن عبر غرف الفروع) */
 async function broadcastStock(branchId: number, types: SilverType[]): Promise<void> {
@@ -46,7 +46,7 @@ export async function transferSilver(req: Request, res: Response): Promise<void>
         fromBranchId,
         toBranchId,
         note: note ?? null,
-        lines: { create: lines.map((l) => ({ type: l.type as SilverType, grams: l.grams })) },
+        lines: { create: lines.map((l) => ({ type: l.type as SilverType, grams: l.grams, ...(l.carat != null ? { carat: l.carat } : {}) })) },
       },
       include: { lines: true },
     });
@@ -56,6 +56,7 @@ export async function transferSilver(req: Request, res: Response): Promise<void>
         branchId: fromBranchId,
         type: line.type,
         deltaGrams: -line.grams.toNumber(),
+        ...(line.carat != null ? { carat: line.carat.toNumber() } : {}),
         reason: 'TRANSFER_OUT',
         userId: req.user!.id,
         note: `تحويل #${created.id} إلى ${toBranch.name}${note ? ` — ${note}` : ''}`,
@@ -64,6 +65,7 @@ export async function transferSilver(req: Request, res: Response): Promise<void>
         branchId: toBranchId,
         type: line.type,
         deltaGrams: line.grams.toNumber(),
+        ...(line.carat != null ? { carat: line.carat.toNumber() } : {}),
         reason: 'TRANSFER_IN',
         userId: req.user!.id,
         note: `تحويل وارد #${created.id} من ${fromBranch.name}${note ? ` — ${note}` : ''}`,
@@ -79,7 +81,7 @@ export async function transferSilver(req: Request, res: Response): Promise<void>
     toBranchId,
     note: transfer.note ?? null,
     createdAt: transfer.createdAt,
-    lines: transfer.lines.map((l) => ({ type: l.type, grams: l.grams.toNumber() })),
+    lines: transfer.lines.map((l) => ({ type: l.type, grams: l.grams.toNumber(), carat: l.carat?.toNumber() ?? null })),
   };
   emitToBranch(fromBranchId, 'silver-transfer:created', { transfer: payload });
   emitToBranch(toBranchId, 'silver-transfer:created', { transfer: payload });
@@ -94,14 +96,113 @@ export async function transferSilver(req: Request, res: Response): Promise<void>
   res.status(201).json({ transfer: payload });
 }
 
+// ═══════════ تعديل حركة يدوية (MANUAL) — عكس أثرها ثم إعادة تطبيق القيم الجديدة ═══════════
+
+export async function editManualMovement(req: Request, res: Response): Promise<void> {
+  const movementId = Number(req.params.movementId);
+  const branchId = Number(req.params.id);
+  const body = req.body as Partial<ManualAdjustInput> & { deltaGrams?: number };
+
+  if (body.deltaGrams != null && body.deltaGrams === 0) {
+    throw new AppError(400, 'القيمة لا يمكن أن تكون صفرًا');
+  }
+  if (body.deltaGrams != null && body.deltaGrams > 0 && body.pricePerGram != null && body.pricePerGram <= 0) {
+    throw new AppError(400, 'سعر الجرام يجب أن يكون أكبر من صفر');
+  }
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const m = await tx.silverMovement.findFirst({ where: { id: movementId, branchId } });
+    if (!m) throw new AppError(404, 'الحركة غير موجودة');
+    if (m.reason !== 'MANUAL') {
+      throw new AppError(400, 'لا يمكن تعديل حركة مرتبطة بمستند — تعديل الحركات اليدوية فقط (MANUAL)');
+    }
+
+    const oldDelta = m.deltaGrams.toNumber();
+    const oldCarat = m.carat?.toNumber() ?? null;
+    const oldCategoryId = m.categoryId ?? null;
+    const oldRefined = m.refinedWeightGrams?.toNumber() ?? null;
+
+    // عكس أثر الحركة القديمة (الحركة الوحيدة التي تنتمي لهذا السجل)
+    await moveSilver(tx, {
+      branchId,
+      type: m.type,
+      deltaGrams: -oldDelta,
+      ...(oldCarat != null ? { carat: oldCarat } : {}),
+      ...(oldCategoryId != null ? { categoryId: oldCategoryId } : {}),
+      reason: 'MANUAL',
+      userId: req.user!.id,
+      note: `عكس تعديل حركة #${movementId}`,
+    });
+
+    const newDelta = body.deltaGrams != null ? body.deltaGrams : oldDelta;
+    const newCarat = body.carat !== undefined ? (body.carat ?? null) : oldCarat;
+    const newCategoryId = body.categoryId !== undefined ? (body.categoryId ?? null) : oldCategoryId;
+    const newRefined = body.refinedWeightGrams !== undefined ? (body.refinedWeightGrams ?? null) : oldRefined;
+
+    // إعادة تطبيق الأثر الجديد
+    await moveSilver(tx, {
+      branchId,
+      type: m.type,
+      deltaGrams: newDelta,
+      ...(newCarat != null ? { carat: newCarat } : {}),
+      ...(newCategoryId != null ? { categoryId: newCategoryId } : {}),
+      ...(newRefined != null ? { refinedWeightGrams: newRefined } : {}),
+      reason: 'MANUAL',
+      userId: req.user!.id,
+      note: body.note !== undefined ? (body.note ?? 'تسوية إدارية') : (m.note ?? 'تسوية إدارية'),
+      ...(body.pricePerGram !== undefined && newDelta > 0 ? { pricePerGram: body.pricePerGram } : {}),
+    });
+
+    // حذف السجل القديم — الأثر أصبح مُمثلاً في الحركة الجديدة فوق رصيد التوازن
+    await tx.silverMovement.delete({ where: { id: m.id } });
+
+    const stock = await tx.silverStock.findFirst({ where: { branchId, type: m.type } });
+    return { stock };
+  });
+
+  const stock = updated.stock!;
+  emitToBranch(branchId, 'silver-stock:updated', {
+    id: stock.id,
+    branchId: stock.branchId,
+    type: stock.type,
+    currentGrams: stock.currentGrams.toNumber(),
+    minStockGrams: stock.minStockGrams.toNumber(),
+    low: stock.currentGrams.lessThan(stock.minStockGrams),
+  });
+
+  res.json({
+    message: 'تم تعديل الحركة بنجاح',
+    stock: {
+      id: stock.id,
+      type: stock.type,
+      currentGrams: stock.currentGrams.toNumber(),
+      minStockGrams: stock.minStockGrams.toNumber(),
+      low: stock.currentGrams.lessThan(stock.minStockGrams),
+    },
+  });
+}
+
 // ═══════════ تحويل كسر → نوع هدف (داخل نفس الفرع) ═══════════
 
 export async function convertSilver(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
-  const { gramsIn, toType, pricePerGramTarget, note } = req.body as ConversionInput;
+  const { gramsIn, toType, pricePerGramTarget, note, carat } = req.body as ConversionInput;
 
   const branch = await prisma.branch.findUnique({ where: { id: branchId } });
   if (!branch) throw new AppError(404, 'الفرع غير موجود');
+
+  // عند اختيار عيار لتحويل الكسر: فحص مسبق لكفاية رصيد الكسر بهذا العيار (قبل أي كتابة) —
+  // يُحسب متاح العيار عبر كل تصنيفات الأصناف (نفس منطق خصم moveSilver).
+  if (carat != null) {
+    const scrapBuckets = await prisma.silverCaratGrams.findMany({
+      where: { branchId, type: SilverType.SCRAP, carat },
+    });
+    const avail = scrapBuckets.reduce((a, b) => a + b.currentGrams.toNumber(), 0);
+    const availRounded = Math.round(avail * 1000) / 1000;
+    if (availRounded < gramsIn) {
+      throw new AppError(400, `رصيد عيار ${carat} في الكسر غير كافٍ — المتوفر ${availRounded} جم والمطلوب ${gramsIn} جم`);
+    }
+  }
 
   const conversion = await prisma.$transaction(async (tx) => {
     const created = await tx.silverConversion.create({
@@ -109,6 +210,7 @@ export async function convertSilver(req: Request, res: Response): Promise<void> 
         branchId,
         gramsIn,
         toType: toType as SilverType,
+        ...(carat != null ? { carat: new Prisma.Decimal(carat) } : {}),
         pricePerGramSource: pricePerGramTarget,
         pricePerGramTarget,
       },
@@ -118,6 +220,7 @@ export async function convertSilver(req: Request, res: Response): Promise<void> 
       branchId,
       type: SilverType.SCRAP,
       deltaGrams: -gramsIn,
+      ...(carat != null ? { carat } : {}),
       reason: 'CONVERSION_OUT',
       docType: undefined,
       docId: created.id,
@@ -128,6 +231,7 @@ export async function convertSilver(req: Request, res: Response): Promise<void> 
       branchId,
       type: toType as SilverType,
       deltaGrams: gramsIn,
+      ...(carat != null ? { carat } : {}),
       reason: 'CONVERSION_IN',
       docType: undefined,
       docId: created.id,
@@ -165,22 +269,31 @@ export async function convertSilver(req: Request, res: Response): Promise<void> 
 
 export async function manualAdjust(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
-  const { type, deltaGrams, note, pricePerGram } = req.body as ManualAdjustInput & { pricePerGram?: number };
+  const { type, deltaGrams, note, pricePerGram, carat, categoryId, refinedWeightGrams } = req.body as ManualAdjustInput & { pricePerGram?: number };
 
   if (deltaGrams > 0 && pricePerGram != null && pricePerGram <= 0) {
     throw new AppError(400, 'سعر الجرام يجب أن يكون أكبر من صفر');
   }
 
   const updated = await prisma.$transaction(async (tx) => {
-    const stock = await tx.silverStock.findUnique({
+    // صف مخزون مفقود (فرع قديم اتعمل قبل تحديث البذر، أو صف اتمسح) → ننشئه بلا أثر
+    // محاسبي ثم نطبق حركة التعديل فوقه — لا يفشل التعديل اليدوي بخطأ يفقد التحكم.
+    let stock = await tx.silverStock.findUnique({
       where: { branchId_type: { branchId, type: type as SilverType } },
     });
-    if (!stock) throw new AppError(404, 'رصيد الفضة غير موجود لهذا النوع');
+    if (!stock) {
+      stock = await tx.silverStock.create({
+        data: { branchId, type: type as SilverType, currentGrams: 0, minStockGrams: 0 },
+      });
+    }
 
     await moveSilver(tx, {
       branchId,
       type: type as SilverType,
       deltaGrams,
+      ...(carat != null ? { carat } : {}),
+      ...(categoryId != null ? { categoryId } : {}),
+      ...(refinedWeightGrams != null ? { refinedWeightGrams } : {}),
       reason: 'MANUAL',
       userId: req.user!.id,
       note: note ?? 'تسوية إدارية',
@@ -208,6 +321,130 @@ export async function manualAdjust(req: Request, res: Response): Promise<void> {
       minStockGrams: updated.minStockGrams.toNumber(),
       low: updated.currentGrams.lessThan(updated.minStockGrams),
     },
+  });
+}
+
+// ═══════════ توزيع رصيد «بدون عيار» على أصناف بعيارات — لكل الأنواع ═══════════
+
+export async function distributeUnallocated(req: Request, res: Response): Promise<void> {
+  const branchId = Number(req.params.id);
+  const { type, lines, note } = req.body as DistributeUnallocatedInput;
+
+  const typeKey = type as SilverType;
+  const totalToMove = lines.reduce((a, l) => a + Math.round(l.grams * 10000) / 10000, 0);
+
+  const branch = await prisma.branch.findUnique({ where: { id: branchId } });
+  if (!branch) throw new AppError(404, 'الفرع غير موجود');
+
+  // (1) صحة الأصناف: كل صنف صنف بيع بالوزن، والرجالي/الحريمي مرتبط بنوعه الأساس
+  const catIds = [...new Set(lines.map((l) => l.categoryId))];
+  const cats = (await prisma.category.findMany({
+    where: { id: { in: catIds } },
+    include: { type: true },
+  })) as any[];
+  if (cats.length !== catIds.length) throw new AppError(400, 'أحد الأصناف غير موجود');
+  const catById = new Map(cats.map((c) => [c.id, c]));
+  for (const catId of catIds) {
+    const c = catById.get(catId)!;
+    if (!c.soldByWeight) throw new AppError(400, `الصنف «${c.name}» ليس صنف بيع بالوزن`);
+    if (typeKey === SilverType.MEN && c.type?.slug !== 'men') {
+      throw new AppError(400, `الصنف «${c.name}» لا ينتمي للفضة الرجالي`);
+    }
+    if (typeKey === SilverType.WOMEN && c.type?.slug !== 'women') {
+      throw new AppError(400, `الصنف «${c.name}» لا ينتمي للفضة الحريمي`);
+    }
+  }
+
+  // (2) داخل معاملة واحدة: خصم من كل صناديق «بدون عيار» (العيار 0) الموجبة — وليس صندوق «بدون صنف» حصرًا —
+  //     حتى يعمل التوزيع لكل الأنواع (رجالي/حريمي/كسر) من أي رصيد بلا عيار مسجّل بصنف أو بدون صنف.
+  const updated = await prisma.$transaction(async (tx) => {
+    const srcBuckets = await tx.silverCaratGrams.findMany({
+      where: { branchId, type: typeKey, carat: 0, currentGrams: { gt: 0 } },
+      orderBy: { currentGrams: 'desc' },
+    });
+    const avail = srcBuckets.reduce((s, b) => s + b.currentGrams.toNumber(), 0);
+    const availRounded = Math.round(avail * 1000) / 1000;
+    if (availRounded < totalToMove) {
+      throw new AppError(
+        400,
+        `رصيد «بدون عيار» (${typeKey}) غير كافٍ — المتوفر ${availRounded} جم والمطلوب ${Math.round(totalToMove * 1000) / 1000} جم`,
+      );
+    }
+
+    // الخصم من الصناديق (الأكبر أولًا) حتى تغطية المطلوب بالكامل
+    let remaining = totalToMove;
+    for (const b of srcBuckets) {
+      if (remaining <= 0) break;
+      const g = Math.round(b.currentGrams.toNumber() * 1000) / 1000;
+      const take = Math.round(Math.min(remaining, g) * 1000) / 1000;
+      const res = await tx.silverCaratGrams.updateMany({
+        where: {
+          branchId: b.branchId,
+          type: b.type,
+          carat: 0,
+          categoryId: b.categoryId,
+          currentGrams: { gte: take },
+        },
+        data: { currentGrams: { decrement: take } },
+      });
+      if (res.count !== 1) throw new AppError(409, 'تغيّر رصيد «بدون عيار» أثناء التوزيع — أعد المحاولة');
+      remaining = Math.round((remaining - take) * 10000) / 10000;
+    }
+
+    // خصم الإجمالي من المخزون الكلي — يعود بالكامل عبر السطور الموجبة فيبقى صافي النوع كما هو
+    const stockDebit = await tx.silverStock.updateMany({
+      where: { branchId, type: typeKey, currentGrams: { gte: totalToMove } },
+      data: { currentGrams: { decrement: totalToMove } },
+    });
+    if (stockDebit.count !== 1) {
+      const stock = await tx.silverStock.findUnique({ where: { branchId_type: { branchId, type: typeKey } } });
+      throw new AppError(400, `رصيد الفضة غير كافٍ (${typeKey}) — المتوفر ${stock?.currentGrams.toNumber() ?? 0} جم`);
+    }
+
+    // حركة سحب إجمالية «بدون عيار» (بلا شارة صنف) لسجل الحركة
+    await tx.silverMovement.create({
+      data: {
+        branchId,
+        type: typeKey,
+        deltaGrams: new Prisma.Decimal(-totalToMove),
+        reason: 'ALLOCATE',
+        userId: req.user!.id,
+        note: `سحب «بدون عيار» لتوزيعه على الأصناف${note ? ` — ${note}` : ''}`,
+      },
+    });
+
+    // إضافة لكل سطر: صنف + عيار — ينعكس على رصيد الصنف والعيار معًا
+    for (const line of lines) {
+      await moveSilver(tx, {
+        branchId,
+        type: typeKey,
+        deltaGrams: line.grams,
+        carat: line.carat,
+        categoryId: line.categoryId,
+        reason: 'ALLOCATE',
+        userId: req.user!.id,
+        note: `استلام «${catById.get(line.categoryId)?.name ?? '#' + line.categoryId}» عيار ${line.carat} من رصيد بدون عيار${note ? ` — ${note}` : ''}`,
+      });
+    }
+
+    return tx.silverStock.findUnique({ where: { branchId_type: { branchId, type: typeKey } } });
+  });
+
+  // البث: الرصيد الإجمالي للنوع لم يتغير (نقل داخلي) — نُعلِم الأجهزة لتحدث توزيع العيارات/الأصناف
+  emitToBranch(branchId, 'silver-carat:updated', { branchId, type: typeKey, totalMoved: totalToMove });
+
+  res.json({
+    moved: totalToMove,
+    type: typeKey,
+    stock: updated
+      ? {
+          id: updated.id,
+          type: updated.type,
+          currentGrams: updated.currentGrams.toNumber(),
+          minStockGrams: updated.minStockGrams.toNumber(),
+          low: updated.currentGrams.lessThan(updated.minStockGrams),
+        }
+      : null,
   });
 }
 
@@ -254,6 +491,10 @@ export async function listMovements(req: Request, res: Response): Promise<void> 
       id: m.id,
       type: m.type,
       deltaGrams: m.deltaGrams.toNumber(),
+      carat: m.carat?.toNumber() ?? null,
+      categoryId: m.categoryId ?? null,
+      refinedWeightGrams: m.refinedWeightGrams?.toNumber() ?? null,
+      pricePerGram: m.pricePerGram?.toNumber() ?? null,
       reason: m.reason,
       docType: m.docType ?? null,
       docId: m.docId ?? null,
@@ -311,4 +552,50 @@ export async function getGlobalAvgPrice(_req: Request, res: Response): Promise<v
   const avg = totalWeight > 0 ? Math.round(((invValue + manualValue + convValue) / totalWeight) * 100) / 100 : 0;
 
   res.json({ avgSilverPrice: avg });
+}
+
+// ═══════════ أرصدة الأصناف (الجرامات لكل صنف داخل كل نوع من أنواع الفضة) ═══════════
+
+export async function listCategoryGrams(req: Request, res: Response): Promise<void> {
+  const branchId = Number(req.params.id);
+
+  const rows = await prisma.silverCategoryGrams.findMany({
+    where: { branchId },
+    include: { category: { select: { id: true, name: true } } },
+  });
+
+  res.json({
+    items: rows.map((r) => ({
+      id: r.id,
+      branchId: r.branchId,
+      type: r.type,
+      categoryId: r.categoryId,
+      currentGrams: r.currentGrams.toNumber(),
+      categoryName: r.category ? { id: r.category.id, name: r.category.name } : null,
+    })),
+  });
+}
+
+// ═══════════ أرصدة العيارات (توزيع رصيد كل نوع على العيارات + أصنافها) ═══════════
+
+export async function listCaratGrams(req: Request, res: Response): Promise<void> {
+  const branchId = Number(req.params.id);
+
+  const rows = await prisma.silverCaratGrams.findMany({
+    where: { branchId },
+    include: { category: { select: { id: true, name: true } } },
+    orderBy: [{ type: 'asc' }, { carat: 'asc' }, { categoryId: 'asc' }],
+  });
+
+  res.json({
+    items: rows.map((r) => ({
+      id: r.id,
+      branchId: r.branchId,
+      type: r.type,
+      carat: r.carat.toNumber(),
+      categoryId: r.categoryId,
+      currentGrams: r.currentGrams.toNumber(),
+      categoryName: r.category ? { id: r.category.id, name: r.category.name } : null,
+    })),
+  });
 }

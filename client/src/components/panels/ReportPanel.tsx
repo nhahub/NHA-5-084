@@ -142,6 +142,7 @@ export function ReportPanel({
     s.on("scrap:created", refresh);
     s.on("scrap:delivered", refresh);
     s.on("expense:created", refresh);
+    s.on("expense:updated", refresh);
     s.on("expense:deleted", refresh);
     return () => {
       s.off("sale:created", refresh);
@@ -151,6 +152,7 @@ export function ReportPanel({
       s.off("scrap:created", refresh);
       s.off("scrap:delivered", refresh);
       s.off("expense:created", refresh);
+      s.off("expense:updated", refresh);
       s.off("expense:deleted", refresh);
     };
   }, [loadSummary, loadList]);

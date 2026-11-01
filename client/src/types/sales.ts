@@ -14,6 +14,7 @@ export interface CartItem {
   weightGrams: number
   pricePerGram: number
   price: number
+  costPrice?: number | null
   workshopShare?: number
   bullionTypeId?: number | null
   bullionTypeName?: string | null
@@ -28,6 +29,7 @@ export interface ScrapRow {
   name: string
   weight: string
   carat: string
+  categoryId: string
   ppg: string
 }
 
@@ -36,13 +38,18 @@ export type ReportSub = 'sales' | 'deliveries' | 'purchases' | 'expenses' | 'pro
 export interface EditRow {
   key: string
   id?: number
+  typeKey: TypeKey
   categoryId: string
   itemType: string
   carat: string
   weight: string
   ppg: string
+  costPrice: string
   price: string
   workshopShare: string
+  bullionTypeId: string
+  weightPerBullion: string
+  bullionCount: string
 }
 
 export type ReportPeriod = 'day' | 'month' | 'year' | 'range'

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Coins, History, Loader2, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { useCatalog } from "@/lib/useCatalog";
 import { getSocket } from "@/lib/socket";
 import type {
   PaymentMethod,
@@ -14,10 +15,12 @@ import { fmt, num, refine, round2, round3, splitPayments, valid } from "@/utils/
 import type { ScrapRow } from "@/types/sales";
 
 export function ScrapPurchasePanel({ branchId }: { branchId: number }) {
+  const { categories } = useCatalog();
   const [mode, setMode] = useState<"quick" | "detailed">("quick");
 
   const [quickWeight, setQuickWeight] = useState("");
   const [quickCarat, setQuickCarat] = useState("925");
+  const [quickCateg, setQuickCateg] = useState("");
   const [quickPpg, setQuickPpg] = useState("");
   const [totalPaid, setTotalPaid] = useState("");
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([
@@ -26,7 +29,7 @@ export function ScrapPurchasePanel({ branchId }: { branchId: number }) {
   const [note, setNote] = useState("");
 
   const [rows, setRows] = useState<ScrapRow[]>([
-    { key: "r1", name: "", weight: "", carat: "925", ppg: "" },
+    { key: "r1", name: "", weight: "", carat: "925", categoryId: "", ppg: "" },
   ]);
   const [saving, setSaving] = useState(false);
 
@@ -108,7 +111,7 @@ export function ScrapPurchasePanel({ branchId }: { branchId: number }) {
   const addRow = () =>
     setRows((prev) => [
       ...prev,
-      { key: `r${Date.now()}`, name: "", weight: "", carat: "925", ppg: "" },
+      { key: `r${Date.now()}`, name: "", weight: "", carat: "925", categoryId: "", ppg: "" },
     ]);
   const removeRow = (key: string) =>
     setRows((prev) => prev.filter((r) => r.key !== key));
@@ -119,6 +122,7 @@ export function ScrapPurchasePanel({ branchId }: { branchId: number }) {
       name: string | null;
       rawWeightGrams: number;
       carat: number;
+      categoryId?: number | null;
       pricePerGram: number;
       price: number;
     }[];
@@ -141,6 +145,7 @@ export function ScrapPurchasePanel({ branchId }: { branchId: number }) {
           name: null,
           rawWeightGrams: qw,
           carat: qc,
+          ...(quickCateg ? { categoryId: Number(quickCateg) } : {}),
           pricePerGram: valid(qg) ? qg : 0,
           price: quickPrice,
         },
@@ -162,6 +167,7 @@ export function ScrapPurchasePanel({ branchId }: { branchId: number }) {
         name: r.name.trim() || null,
         rawWeightGrams: num(r.weight),
         carat: num(r.carat),
+        ...(r.categoryId ? { categoryId: Number(r.categoryId) } : {}),
         pricePerGram: valid(num(r.ppg)) ? num(r.ppg) : 0,
         price: rowPrice(r),
       }));
@@ -184,9 +190,10 @@ export function ScrapPurchasePanel({ branchId }: { branchId: number }) {
       setQuickWeight("");
       setQuickPpg("");
       setQuickCarat("925");
+      setQuickCateg("");
       setTotalPaid("");
       setNote("");
-      setRows([{ key: "r1", name: "", weight: "", carat: "925", ppg: "" }]);
+      setRows([{ key: "r1", name: "", weight: "", carat: "925", categoryId: "", ppg: "" }]);
       setHistPage(1);
       load(1);
     } catch (err) {
@@ -240,7 +247,7 @@ export function ScrapPurchasePanel({ branchId }: { branchId: number }) {
 
           {mode === "quick" ? (
             <div className="space-y-3">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
                 <div className="space-y-1.5">
                   <label className={labelCls} htmlFor="sw">
                     الوزن الكلي (جرام)
@@ -274,6 +281,25 @@ export function ScrapPurchasePanel({ branchId }: { branchId: number }) {
                     value={quickCarat}
                     onChange={(e) => setQuickCarat(e.target.value)}
                   />
+                </div>
+                <div className="space-y-1.5">
+                  <label className={labelCls} htmlFor="scat">
+                    الصنف (اختياري)
+                  </label>
+                  <select
+                    id="scat"
+                    dir="rtl"
+                    className={inputCls}
+                    value={quickCateg}
+                    onChange={(e) => setQuickCateg(e.target.value)}
+                  >
+                    <option value="">بدون صنف</option>
+                    {categories.map((c) => (
+                      <option key={c.id} value={String(c.id)}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div className="space-y-1.5">
                   <label className={labelCls} htmlFor="sg">
@@ -360,7 +386,7 @@ export function ScrapPurchasePanel({ branchId }: { branchId: number }) {
                   return (
                     <div
                       key={r.key}
-                      className="grid grid-cols-2 gap-2 rounded-xl border bg-muted/30 p-3 sm:grid-cols-[1fr_1fr_1fr_1fr_auto_auto]"
+                      className="grid grid-cols-2 gap-2 rounded-xl border bg-muted/30 p-3 sm:grid-cols-[1fr_1fr_1fr_1fr_1fr_auto_auto]"
                     >
                       <div className="col-span-2 space-y-1 sm:col-span-1">
                         <label className={labelCls} htmlFor={`n${i}`}>
@@ -413,6 +439,27 @@ export function ScrapPurchasePanel({ branchId }: { branchId: number }) {
                             setRow(r.key, "carat", e.target.value)
                           }
                         />
+                      </div>
+                      <div className="space-y-1">
+                        <label className={labelCls} htmlFor={`cc${i}`}>
+                          الصنف (اختياري)
+                        </label>
+                        <select
+                          id={`cc${i}`}
+                          dir="rtl"
+                          className={inputCls}
+                          value={r.categoryId}
+                          onChange={(e) =>
+                            setRow(r.key, "categoryId", e.target.value)
+                          }
+                        >
+                          <option value="">بدون صنف</option>
+                          {categories.map((c) => (
+                            <option key={c.id} value={String(c.id)}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                       <div className="space-y-1">
                         <label className={labelCls} htmlFor={`g${i}`}>
@@ -637,6 +684,9 @@ export function ScrapPurchasePanel({ branchId }: { branchId: number }) {
                           <span className="flex items-center gap-1.5">
                             {it.name ?? "قطعة غير مخصصة"}
                             <span className={badge.outline}>{it.carat}</span>
+                            {it.categoryId != null && (
+                              <span className={badge.outline}>صنف #{it.categoryId}</span>
+                            )}
                           </span>
                           <span
                             dir="ltr"

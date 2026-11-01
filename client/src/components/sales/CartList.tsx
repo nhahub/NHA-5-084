@@ -58,6 +58,13 @@ export const CartList = memo(function CartList({
                   · يُخصم المحيّف {fmt(it.refinedGrams ?? 0)} جم
                 </span>
               )}
+              {it.categoryType === 'ITEM' && it.costPrice != null && (
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  {' '}
+                  · تكلفة {fmt(it.costPrice)} ج · ربح{' '}
+                  {fmt(it.price - it.costPrice)} ج
+                </span>
+              )}
             </p>
           </div>
           <button

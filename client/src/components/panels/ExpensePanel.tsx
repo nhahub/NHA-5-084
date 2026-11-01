@@ -14,6 +14,11 @@ import { Modal } from "@/components/sales/Modal";
 import { btn, cardCls, inputCls, labelCls } from "@/constants/sales";
 import { fmt, num, valid } from "@/utils/sales";
 
+function expenseTitle(e: Expense): string {
+  if (e.category === "GOAL" && e.goalName) return `هدف · ${e.goalName}`;
+  return EXPENSE_CATEGORY_LABELS[e.category];
+}
+
 export function ExpensePanel({ branchId }: { branchId: number }) {
   const [category, setCategory] = useState<ExpenseCategory>("OTHER");
   const [amount, setAmount] = useState("");
@@ -57,11 +62,14 @@ export function ExpensePanel({ branchId }: { branchId: number }) {
   useEffect(() => {
     const s = getSocket();
     const onCreated = () => load();
+    const onUpdated = () => load();
     const onDeleted = () => load();
     s.on("expense:created", onCreated);
+    s.on("expense:updated", onUpdated);
     s.on("expense:deleted", onDeleted);
     return () => {
       s.off("expense:created", onCreated);
+      s.off("expense:updated", onUpdated);
       s.off("expense:deleted", onDeleted);
     };
   }, [load]);
@@ -129,7 +137,7 @@ export function ExpensePanel({ branchId }: { branchId: number }) {
           <div className="space-y-2">
             <label className={labelCls}>نوع المصروف</label>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {EXPENSE_CATEGORIES.map((c) => (
+              {EXPENSE_CATEGORIES.filter((c) => c !== "GOAL").map((c) => (
                 <button
                   key={c}
                   type="button"
@@ -224,9 +232,7 @@ export function ExpensePanel({ branchId }: { branchId: number }) {
                 <div key={e.id} className="rounded-xl border bg-muted/30 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <p className="font-semibold">
-                        {EXPENSE_CATEGORY_LABELS[e.category]}
-                      </p>
+                      <p className="font-semibold">{expenseTitle(e)}</p>
                       <p className="text-xs text-muted-foreground">
                         {new Date(e.createdAt).toLocaleString("ar-EG")} ·{" "}
                         {e.user?.name ?? "—"}
@@ -239,15 +245,17 @@ export function ExpensePanel({ branchId }: { branchId: number }) {
                       >
                         − {fmt(e.amount)} جنيه
                       </p>
-                      <button
-                        type="button"
-                        onClick={() => setDeleteTarget(e)}
-                        className={btn.icon}
-                        aria-label="حذف المصروف"
-                        title="حذف المصروف"
-                      >
-                        <Trash2 className="h-4 w-4 text-red-600" />
-                      </button>
+                      {e.goalPaymentId == null && (
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(e)}
+                          className={btn.icon}
+                          aria-label="حذف المصروف"
+                          title="حذف المصروف"
+                        >
+                          <Trash2 className="h-4 w-4 text-red-600" />
+                        </button>
+                      )}
                     </div>
                   </div>
                   {e.note && (

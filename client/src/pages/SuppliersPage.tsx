@@ -19,11 +19,15 @@ import { getSocket } from '@/lib/socket'
 import { Stagger, StaggerItem } from '@/components/motion'
 import { useBranches } from '@/lib/useBranches'
 import { useCatalog } from '@/lib/useCatalog'
+import { round3 } from '@/utils/sales'
 import type {
   Branch,
+  Category,
   SilverSource,
   Supplier,
   SupplierInvoice,
+  SupplierInvoiceSilverLine,
+  SupplierPayment,
   SupplierPaymentMethod,
   SystemType,
 } from '@/lib/types'
@@ -83,27 +87,98 @@ const SILVER_TYPE_LABELS: Record<string, string> = {
 const apiSilverType = (t: SilverSource): 'MEN' | 'WOMEN' | 'SCRAP' | 'BULLION' =>
   t === 'KASR' ? 'SCRAP' : t
 
+interface SilverLineRow {
+  silverType: SilverSource
+  categoryId: string
+  carat: string
+  weightGrams: string
+}
+
 interface PaymentRow {
   method: SupplierPaymentMethod
   amount: string
   usdRate: string
   silverType: SilverSource
+  silverLines: SilverLineRow[]
   silverPricePerGram: string
 }
+
+const emptySilverLine = (): SilverLineRow => ({
+  silverType: 'KASR',
+  categoryId: '',
+  carat: '',
+  weightGrams: '',
+})
 
 const emptyPayment = (): PaymentRow => ({
   method: 'EGP',
   amount: '',
   usdRate: '',
   silverType: 'KASR',
+  silverLines: [emptySilverLine()],
   silverPricePerGram: '',
 })
 
+/** تحويل دفعة/مقدم مخزَّن إلى صف محرِّر (SCRAP يتحول لكسر) */
+function storedToPaymentRow(src: {
+  method: SupplierPaymentMethod
+  amount: number
+  silverType?: string | null
+  silverLines?: SupplierInvoiceSilverLine[]
+  usdRate?: number | null
+  silverPricePerGram?: number | null
+}): PaymentRow {
+  const mapSilver = (t?: string | null): SilverSource => {
+    if (!t) return 'KASR'
+    if (t === 'SCRAP') return 'KASR'
+    return t as SilverSource
+  }
+  return {
+    method: src.method,
+    amount: src.amount > 0 ? String(src.amount) : '',
+    usdRate: src.usdRate != null ? String(src.usdRate) : '',
+    silverType: mapSilver(src.silverType),
+    silverLines: src.silverLines?.length
+      ? src.silverLines.map((l) => ({
+          silverType: mapSilver(l.silverType),
+          categoryId: l.categoryId != null ? String(l.categoryId) : '',
+          carat: l.carat != null ? String(l.carat) : '925',
+          weightGrams: String(l.weightGrams),
+        }))
+      : [emptySilverLine()],
+    silverPricePerGram: src.silverPricePerGram != null ? String(src.silverPricePerGram) : '',
+  }
+}
+
+/** الوزن المحيّف لسطر فضة على أساس عيار 925 */
+function refinedLineWeight(l: SilverLineRow): number {
+  const raw = Number(l.weightGrams)
+  const carat = Number(l.carat) || 925
+  if (!raw || raw <= 0) return 0
+  return round3((raw / 925) * carat)
+}
+
+/** إجمالي الوزن المحيّف لدفعة فضة — مجموع أسطرها (أو القيمة القديمة أدخال مباشر) */
+function paymentSilverWeight(p: PaymentRow): number {
+  if (p.method !== 'SILVER') return 0
+  const lines = p.silverLines.filter((l) => Number(l.weightGrams) > 0)
+  if (lines.length === 0) return round3(Number(p.amount) || 0)
+  return round3(lines.reduce((sum, l) => sum + refinedLineWeight(l), 0))
+}
+
 function paymentEgpValue(p: PaymentRow): number {
+  if (p.method === 'USD') {
+    const amount = Number(p.amount)
+    if (!amount || amount <= 0) return 0
+    return amount * (Number(p.usdRate) || 0)
+  }
+  if (p.method === 'SILVER') {
+    const w = paymentSilverWeight(p)
+    if (!w || w <= 0) return 0
+    return w * (Number(p.silverPricePerGram) || 0)
+  }
   const amount = Number(p.amount)
   if (!amount || amount <= 0) return 0
-  if (p.method === 'USD') return amount * (Number(p.usdRate) || 0)
-  if (p.method === 'SILVER') return amount * (Number(p.silverPricePerGram) || 0)
   return amount
 }
 
@@ -111,12 +186,39 @@ function PaymentRowEditor({
   value,
   onChange,
   onRemove,
+  categories = [],
 }: {
   value: PaymentRow
   onChange: (v: PaymentRow) => void
   onRemove: () => void
+  categories?: Category[]
 }) {
   const egpValue = paymentEgpValue(value)
+  const silverWeight = paymentSilverWeight(value)
+  const ppg = Number(value.silverPricePerGram) || 0
+  const silverTotalPrice = ppg > 0 ? round3(silverWeight * ppg) : 0
+
+  const menCats = useMemo(() => categories.filter((c) => c.categoryType === 'ITEM' && c.soldByWeight && c.type?.slug === 'men'), [categories])
+  const womenCats = useMemo(() => categories.filter((c) => c.categoryType === 'ITEM' && c.soldByWeight && c.type?.slug === 'women'), [categories])
+  const soldByWeightCats = useMemo(() => categories.filter((c) => c.categoryType === 'ITEM' && c.soldByWeight), [categories])
+
+  function setLine(i: number, patch: Partial<SilverLineRow>) {
+    onChange({
+      ...value,
+      silverLines: value.silverLines.map((l, idx) => {
+        if (idx !== i) return l
+        const next = { ...l, ...patch }
+        if (patch.silverType) {
+          const matched = (next.silverType === 'MEN' ? menCats : next.silverType === 'WOMEN' ? womenCats : soldByWeightCats).some(
+            (c) => String(c.id) === next.categoryId,
+          )
+          if (!matched) next.categoryId = ''
+        }
+        return next
+      }),
+    })
+  }
+
   return (
     <div className="space-y-3 rounded-lg border bg-muted/30 p-3">
       <div className="flex items-start gap-2">
@@ -138,18 +240,20 @@ function PaymentRowEditor({
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-1">
-              <Label>{value.method === 'SILVER' ? 'الوزن (جم)' : 'المبلغ'}</Label>
-              <Input
-                dir="ltr"
-                type="number"
-                min={0}
-                step={value.method === 'SILVER' ? '0.001' : '0.01'}
-                value={value.amount}
-                onChange={(e) => onChange({ ...value, amount: e.target.value })}
-                placeholder={value.method === 'SILVER' ? 'الوزن بالجرام' : 'المبلغ'}
-              />
-            </div>
+            {value.method !== 'SILVER' && (
+              <div className="space-y-1">
+                <Label>المبلغ</Label>
+                <Input
+                  dir="ltr"
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={value.amount}
+                  onChange={(e) => onChange({ ...value, amount: e.target.value })}
+                  placeholder="المبلغ"
+                />
+              </div>
+            )}
           </div>
           {value.method === 'USD' && (
             <div className="space-y-1">
@@ -166,25 +270,113 @@ function PaymentRowEditor({
             </div>
           )}
           {value.method === 'SILVER' && (
-            <div className="grid gap-2 sm:grid-cols-2">
-              <div className="space-y-1">
-                <Label>يُخصم من رصيد</Label>
-                <Select
-                  value={value.silverType}
-                  onValueChange={(t) => onChange({ ...value, silverType: t as SilverSource })}
+            <div className="space-y-3">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <Label>أسطر الفضة — نوع + صنف + عيار + وزن خام</Label>
+                </div>
+                {value.silverLines.map((line, i) => (
+                  <div key={i} className="space-y-2 rounded-lg border bg-background p-2">
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label>نوع الفضة</Label>
+                        <Select
+                          value={line.silverType}
+                          onValueChange={(t) => setLine(i, { silverType: t as SilverSource })}
+                        >
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="KASR">كسر</SelectItem>
+                            <SelectItem value="MEN">رجالي</SelectItem>
+                            <SelectItem value="WOMEN">حريمي</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1">
+                        <Label>الصنف</Label>
+                        <Select
+                          value={line.categoryId}
+                          onValueChange={(v) => setLine(i, { categoryId: v })}
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder="اختر الصنف" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {(line.silverType === 'MEN' ? menCats : line.silverType === 'WOMEN' ? womenCats : soldByWeightCats).map((c) => (
+                              <SelectItem key={c.id} value={String(c.id)}>
+                                {c.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1">
+                        <Label>العيار</Label>
+                        <Select value={line.carat} onValueChange={(v) => setLine(i, { carat: v })}>
+                          <SelectTrigger>
+                            <SelectValue placeholder="925" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {[925, 800, 999, 700].map((c) => (
+                              <SelectItem key={c} value={String(c)}>
+                                {c}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1">
+                        <Label>الوزن (جم)</Label>
+                        <Input
+                          dir="ltr"
+                          type="number"
+                          min={0}
+                          step="0.001"
+                          value={line.weightGrams}
+                          onChange={(e) => setLine(i, { weightGrams: e.target.value })}
+                          placeholder="الوزن بالجرام"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs text-muted-foreground">
+                        بعد التحييف:{' '}
+                        <span dir="ltr" className="font-semibold tabular-nums">
+                          {fmt3(refinedLineWeight(line))}
+                        </span>{' '}
+                        جم
+                      </p>
+                      {value.silverLines.length > 1 && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7"
+                          onClick={() =>
+                            onChange({ ...value, silverLines: value.silverLines.filter((_, idx) => idx !== i) })
+                          }
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="w-full gap-1"
+                  onClick={() => onChange({ ...value, silverLines: [...value.silverLines, emptySilverLine()] })}
                 >
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="KASR">كسر</SelectItem>
-                    <SelectItem value="MEN">رجالي</SelectItem>
-                    <SelectItem value="WOMEN">حريمي</SelectItem>
-                  </SelectContent>
-                </Select>
+                  <Plus className="h-3.5 w-3.5" />
+                  إضافة سطر
+                </Button>
               </div>
               <div className="space-y-1">
-                <Label>سعر جرام الفضة (اختياري)</Label>
+                <Label>سعر جرام الفضة الموحّد (اختياري)</Label>
                 <Input
                   dir="ltr"
                   type="number"
@@ -192,7 +384,7 @@ function PaymentRowEditor({
                   step="0.01"
                   value={value.silverPricePerGram}
                   onChange={(e) => onChange({ ...value, silverPricePerGram: e.target.value })}
-                  placeholder="اختياري"
+                  placeholder="سعر الجرام المحيّف"
                 />
               </div>
             </div>
@@ -202,7 +394,23 @@ function PaymentRowEditor({
           <X className="h-4 w-4" />
         </Button>
       </div>
-      {egpValue > 0 && (
+      {value.method === 'SILVER' && silverWeight > 0 && (
+        <div className="space-y-0.5 rounded-lg bg-primary/5 px-3 py-2 text-xs">
+          <p className="flex justify-between">
+            <span className="text-muted-foreground">إجمالي الوزن المحيّف (925)</span>
+            <span className="font-bold tabular-nums text-primary">{fmt3(silverWeight)} جم</span>
+          </p>
+          {ppg > 0 && (
+            <p className="flex justify-between">
+              <span className="text-muted-foreground">
+                السعر الكلي ({fmt(ppg)} ج.م/جم × {fmt3(silverWeight)})
+              </span>
+              <span className="font-bold tabular-nums text-primary">{fmt(silverTotalPrice)} ج.م</span>
+            </p>
+          )}
+        </div>
+      )}
+      {egpValue > 0 && value.method !== 'SILVER' && (
         <p className="text-xs text-muted-foreground">
           القيمة بالجنيه: <span className="font-semibold tabular-nums">{fmt(egpValue)}</span>
         </p>
@@ -314,19 +522,16 @@ function SupplierFormDialog({
   open,
   onOpenChange,
   supplier,
-  branches,
   onSaved,
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
   supplier: Supplier | null
-  branches: Branch[]
   onSaved: () => void
 }) {
   const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
   const [address, setAddress] = useState('')
-  const [branchId, setBranchId] = useState('')
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
@@ -334,7 +539,6 @@ function SupplierFormDialog({
       setName(supplier?.name ?? '')
       setPhone(supplier?.phone ?? '')
       setAddress(supplier?.address ?? '')
-      setBranchId(supplier?.branchId ? String(supplier.branchId) : '')
     }
   }, [open, supplier])
 
@@ -344,10 +548,10 @@ function SupplierFormDialog({
     setLoading(true)
     try {
       if (supplier) {
-        await api.patch(`/suppliers/${supplier.id}`, { name: name.trim(), phone: phone.trim() || null, address: address.trim() || null, branchId: Number(branchId) })
+        await api.patch(`/suppliers/${supplier.id}`, { name: name.trim(), phone: phone.trim() || null, address: address.trim() || null })
         toast.success('تم تعديل المورد')
       } else {
-        await api.post('/suppliers', { name: name.trim(), phone: phone.trim() || null, address: address.trim() || null, branchId: Number(branchId) })
+        await api.post('/suppliers', { name: name.trim(), phone: phone.trim() || null, address: address.trim() || null })
         toast.success('تمت إضافة المورد')
       }
       onSaved()
@@ -380,19 +584,12 @@ function SupplierFormDialog({
               <Label>العنوان (اختياري)</Label>
               <Input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="مثال: وسط البلد، القاهرة" />
             </div>
-            <div className="space-y-1">
-              <Label>الفرع</Label>
-              <Select value={branchId} onValueChange={setBranchId} required>
-                <SelectTrigger><SelectValue placeholder="اختر الفرع" /></SelectTrigger>
-                <SelectContent>{branches.map((b) => <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>)}</SelectContent>
-              </Select>
-            </div>
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               إلغاء
             </Button>
-            <Button type="submit" disabled={loading || !name.trim() || !branchId}>
+            <Button type="submit" disabled={loading || !name.trim()}>
               {loading && <Loader2 className="h-4 w-4 animate-spin" />}
               {supplier ? 'حفظ' : 'إضافة'}
             </Button>
@@ -409,18 +606,24 @@ function AddInvoiceDialog({
   supplier,
   branches,
   types,
+  categories,
+  invoice = null,
   onSaved,
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
-  supplier: Supplier | null
+  supplier: { id: number; name: string } | null
   branches: Branch[]
   types: SystemType[]
+  categories: Category[]
+  invoice?: SupplierInvoice | null
   onSaved: () => void
 }) {
   const invoiceTypes = types.filter((type) => type.slug === 'men' || type.slug === 'women')
   const [branchId, setBranchId] = useState('')
-  const [items, setItems] = useState<Array<{ systemTypeId: number; weight: string; ppg: string }>>([])
+  const [items, setItems] = useState<
+    Array<{ systemTypeId: number; weight: string; ppg: string; carat: string; categoryId: string; refined: string }>
+  >([])
   const [terms, setTerms] = useState<TermRow[]>([])
   const [advanceEnabled, setAdvanceEnabled] = useState(false)
   const [advanceRow, setAdvanceRow] = useState<PaymentRow>(emptyPayment())
@@ -428,15 +631,40 @@ function AddInvoiceDialog({
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
-    if (open) {
+    if (!open) return
+    if (invoice) {
+      setBranchId(String(invoice.branchId))
+      setItems(
+        invoice.items.map((it) => ({
+          systemTypeId:
+            it.systemType?.id ??
+            invoiceTypes.find((t) => t.slug.toUpperCase() === (it.silverType ?? '').toUpperCase())?.id ??
+            0,
+          weight: String(it.weightGrams),
+          ppg: String(it.pricePerGram),
+          carat: it.carat != null ? String(it.carat) : '',
+          categoryId: it.categoryId != null ? String(it.categoryId) : '',
+          refined: it.refinedWeightGrams != null ? String(it.refinedWeightGrams) : '',
+        })),
+      )
+      setTerms(invoice.terms.map((t) => ({ method: t.method, amount: String(t.amount) })))
+      const adv = invoice.advances[0]
+      setAdvanceEnabled(Boolean(adv))
+      setAdvanceRow(adv ? storedToPaymentRow(adv) : emptyPayment())
+      setNote(invoice.note ?? '')
+    } else {
       setBranchId('')
-      setItems(invoiceTypes.length ? [{ systemTypeId: invoiceTypes[0].id, weight: '', ppg: '' }] : [])
+      setItems(
+        invoiceTypes.length
+          ? [{ systemTypeId: invoiceTypes[0].id, weight: '', ppg: '', carat: '', categoryId: '', refined: '' }]
+          : [],
+      )
       setTerms([])
       setAdvanceEnabled(false)
       setAdvanceRow(emptyPayment())
       setNote('')
     }
-  }, [open, types])
+  }, [open, types, invoice])
 
   const totalWeight = useMemo(() => items.reduce((acc, it) => acc + (Number(it.weight) || 0), 0), [items])
 
@@ -469,53 +697,64 @@ function AddInvoiceDialog({
       termMethods.add(t.method)
     }
     if (advanceEnabled) {
-      const a = Number(advanceRow.amount)
-      if (!a || a <= 0) {
-        toast.error('أدخل قيمة المقدم')
-        return
-      }
-      if (advanceRow.method === 'USD' && !(Number(advanceRow.usdRate) > 0)) {
-        toast.error('أدخل سعر الدولار للمقدم')
-        return
-      }
-      if (advanceRow.method === 'SILVER' && Number(advanceRow.silverPricePerGram) < 0) {
-        toast.error('سعر جرام الفضة لا يمكن أن يكون سالبًا')
-        return
+      if (advanceRow.method === 'SILVER') {
+        const lines = advanceRow.silverLines.filter((l) => Number(l.weightGrams) > 0)
+        if (lines.length === 0) {
+          toast.error('أضف سطر فضة واحدًا على الأقل بالمقدم')
+          return
+        }
+        if (Number(advanceRow.silverPricePerGram) < 0) {
+          toast.error('سعر جرام الفضة لا يمكن أن يكون سالبًا')
+          return
+        }
+      } else {
+        const a = Number(advanceRow.amount)
+        if (!a || a <= 0) {
+          toast.error('أدخل قيمة المقدم')
+          return
+        }
+        if (advanceRow.method === 'USD' && !(Number(advanceRow.usdRate) > 0)) {
+          toast.error('أدخل سعر الدولار للمقدم')
+          return
+        }
       }
     }
     setLoading(true)
     try {
-      await api.post(`/suppliers/${supplier?.id}/invoices`, {
+      const payload = {
         branchId: Number(branchId),
-        items: validItems.map((it) => ({
-          silverType: invoiceTypes.find((type) => type.id === it.systemTypeId)?.slug.toUpperCase(),
-          weightGrams: Number(it.weight),
-          pricePerGram: Number(it.ppg) > 0 ? Number(it.ppg) : 0,
-        })),
+        items: validItems.map((it) => {
+          const caratV = it.carat ? Number(it.carat) : null
+          const catV = it.categoryId ? Number(it.categoryId) : null
+          const autoRefined = caratV && caratV !== 925 ? round3((Number(it.weight) / 925) * caratV) : Number(it.weight)
+          const refinedV = it.refined ? Number(it.refined) : autoRefined
+          return {
+            silverType: invoiceTypes.find((type) => type.id === it.systemTypeId)?.slug.toUpperCase(),
+            weightGrams: Number(it.weight),
+            pricePerGram: Number(it.ppg) > 0 ? Number(it.ppg) : 0,
+            ...(caratV != null ? { carat: caratV } : {}),
+            ...(catV != null ? { categoryId: catV } : {}),
+            ...(catV != null && refinedV > 0 ? { refinedWeightGrams: refinedV } : {}),
+          }
+        }),
         terms: termRows.map((t) => ({
           method: t.method,
           amount: Number(t.amount),
         })),
-        advance:
-          advanceEnabled && Number(advanceRow.amount) > 0
-            ? {
-                method: advanceRow.method,
-                amount: Number(advanceRow.amount),
-                silverType: advanceRow.method === 'SILVER' ? apiSilverType(advanceRow.silverType) : undefined,
-                usdRate: advanceRow.method === 'USD' ? Number(advanceRow.usdRate) : undefined,
-                silverPricePerGram:
-                  advanceRow.method === 'SILVER' && Number(advanceRow.silverPricePerGram) > 0
-                    ? Number(advanceRow.silverPricePerGram)
-                    : undefined,
-              }
-            : null,
+        advance: advancePayload(advanceEnabled, advanceRow),
         note: note.trim() || null,
-      })
-      toast.success('تمت إضافة الفاتورة')
+      }
+      if (invoice) {
+        await api.patch(`/suppliers/invoices/${invoice.id}`, payload)
+        toast.success('تم تعديل الفاتورة')
+      } else {
+        await api.post(`/suppliers/${supplier?.id}/invoices`, payload)
+        toast.success('تمت إضافة الفاتورة')
+      }
       onSaved()
       onOpenChange(false)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'تعذر إضافة الفاتورة')
+      toast.error(err instanceof Error ? err.message : 'تعذر حفظ الفاتورة')
     } finally {
       setLoading(false)
     }
@@ -617,6 +856,70 @@ function AddInvoiceDialog({
                         </Button>
                       </div>
                     </div>
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      <div className="space-y-1">
+                        <Label>العيار (اختياري)</Label>
+                        <Select
+                          value={it.carat}
+                          onValueChange={(v) => setItem(i, { carat: v })}
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder="بدون عيار" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {[925, 800, 999, 700].map((c) => (
+                              <SelectItem key={c} value={String(c)}>
+                                {c}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1">
+                        <Label>الصنف (اختياري)</Label>
+                        <Select
+                          value={it.categoryId}
+                          onValueChange={(v) => setItem(i, { categoryId: v })}
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder="بدون صنف" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {categories.map((c) => (
+                              <SelectItem key={c.id} value={String(c.id)}>
+                                {c.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1">
+                        <Label>الوزن المُكرَّر (جم) — اختياري</Label>
+                        <Input
+                          dir="ltr"
+                          type="number"
+                          min={0}
+                          step="0.001"
+                          value={it.refined}
+                          onChange={(e) => setItem(i, { refined: e.target.value })}
+                          placeholder="يُحسب من العيار"
+                        />
+                      </div>
+                    </div>
+                    {it.carat && Number(it.weight) > 0 && (
+                      <p className="text-xs text-muted-foreground">
+                        بعد التحييف:{' '}
+                        <span dir="ltr" className="font-semibold tabular-nums">
+                          {fmt3(
+                            round3(
+                              (Number(it.weight) / 925) *
+                                (Number(it.carat) === 925 ? 925 : Number(it.carat)),
+                            ),
+                          )}
+                        </span>{' '}
+                        جم — يُسجَّل مع الصنف لزيادة رصيد الصنف
+                      </p>
+                    )}
                   </div>
                 ))}
                 <Button
@@ -624,7 +927,10 @@ function AddInvoiceDialog({
                   variant="outline"
                   className="w-full gap-2"
                   onClick={() =>
-                    setItems((prev) => [...prev, { systemTypeId: invoiceTypes[0]?.id ?? 0, weight: '', ppg: '' }])
+                    setItems((prev) => [
+                      ...prev,
+                      { systemTypeId: invoiceTypes[0]?.id ?? 0, weight: '', ppg: '', carat: '', categoryId: '', refined: '' },
+                    ])
                   }
                 >
                   <Plus className="h-4 w-4" />
@@ -687,6 +993,7 @@ function AddInvoiceDialog({
                   value={advanceRow}
                   onChange={setAdvanceRow}
                   onRemove={() => setAdvanceEnabled(false)}
+                  categories={categories}
                 />
               )}
             </div>
@@ -711,32 +1018,117 @@ function AddInvoiceDialog({
   )
 }
 
+/** قيمة السداد مُسجلة ضد المتبقي بالوحدة الأصلية (الفضة = المحيّف) */
+function paymentContribution(p: PaymentRow): number {
+  if (p.method === 'SILVER') return paymentSilverWeight(p)
+  return Number(p.amount) || 0
+}
+
+/** بناء جسم المقدم المُرسَل للخادم — null عند التعطيل أو عدم إدخال قيمة */
+function advancePayload(enabled: boolean, row: PaymentRow) {
+  if (!enabled) return null
+  const hasSilver =
+    row.method === 'SILVER' ? row.silverLines.some((l) => Number(l.weightGrams) > 0) : Number(row.amount) > 0
+  if (!hasSilver) return null
+  return {
+    method: row.method,
+    amount: row.method === 'SILVER' ? paymentSilverWeight(row) : Number(row.amount),
+    ...(row.method === 'SILVER'
+      ? {
+          silverLines: row.silverLines
+            .filter((l) => Number(l.weightGrams) > 0)
+            .map((l) => ({
+              silverType: apiSilverType(l.silverType),
+              categoryId: Number(l.categoryId),
+              carat: Number(l.carat) || 925,
+              weightGrams: Number(l.weightGrams),
+            })),
+        }
+      : {}),
+    usdRate: row.method === 'USD' ? Number(row.usdRate) : undefined,
+    silverPricePerGram:
+      row.method === 'SILVER' && Number(row.silverPricePerGram) > 0 ? Number(row.silverPricePerGram) : undefined,
+  }
+}
+
 function PaymentDialog({
   open,
   onOpenChange,
   invoice,
+  edit = null,
+  categories,
   onSaved,
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
   invoice: SupplierInvoice | null
+  edit?: { invoice: SupplierInvoice; payment: SupplierPayment } | null
+  categories: Category[]
   onSaved: () => void
 }) {
   const [payments, setPayments] = useState<PaymentRow[]>([])
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
-    if (open) setPayments([])
-  }, [open])
+    if (open) setPayments(edit ? [storedToPaymentRow(edit.payment)] : [])
+  }, [open, edit])
 
   const paid = payments.reduce((acc, p) => acc + paymentEgpValue(p), 0)
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     if (!invoice) return
-    const rows = payments.filter((p) => Number(p.amount) > 0)
+    const rows = payments.filter((p) => paymentContribution(p) > 0)
     if (rows.length === 0) {
       toast.error('أدخل دفعة واحدة على الأقل')
+      return
+    }
+    if (edit) {
+      const row = rows[0]
+      const newContribution = paymentContribution(row)
+      const oldContribution = edit.payment.amount ?? 0
+      const remaining = invoice.remainingByMethod?.[row.method] ?? 0
+      if (invoice.terms && invoice.terms.length > 0 && newContribution > remaining + oldContribution + 0.005) {
+        toast.error(
+          `الدفعة تتجاوز المتبقي لهذه الطريقة — المتبقي ${fmt(Math.max(0, remaining + oldContribution))}`,
+        )
+        return
+      }
+      setLoading(true)
+      try {
+        await api.patch(`/suppliers/invoices/${invoice.id}/payments/${edit.payment.id}`, {
+          method: row.method,
+          amount: newContribution,
+          ...(row.method === 'SILVER'
+            ? (() => {
+                const validLines = row.silverLines.filter((l) => Number(l.weightGrams) > 0)
+                return validLines.length
+                  ? {
+                      silverLines: validLines.map((l) => ({
+                        silverType:
+                          l.silverType === 'KASR' ? 'SCRAP' : (l.silverType as 'MEN' | 'WOMEN' | 'SCRAP'),
+                        categoryId: Number(l.categoryId),
+                        carat: Number(l.carat) || 925,
+                        weightGrams: Number(l.weightGrams),
+                      })),
+                    }
+                  : { silverType: apiSilverType(row.silverType) }
+              })()
+            : {}),
+          usdRate: row.method === 'USD' ? Number(row.usdRate) : undefined,
+          silverPricePerGram:
+            row.method === 'SILVER' && Number(row.silverPricePerGram) > 0
+              ? Number(row.silverPricePerGram)
+              : undefined,
+        })
+        toast.success('تم تعديل الدفعة')
+        onSaved()
+        onOpenChange(false)
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'تعذر تعديل الدفعة')
+      } finally {
+        setLoading(false)
+      }
       return
     }
     const perMethod = invoice.remainingByMethod ?? {}
@@ -744,7 +1136,7 @@ function PaymentDialog({
     if (hasTerms) {
       const used: Record<string, number> = {}
       for (const p of rows) {
-        const amount = Number(p.amount)
+        const amount = paymentContribution(p)
         if (!amount || amount <= 0) continue
         const remaining = perMethod[p.method]
         if (remaining === undefined) {
@@ -766,8 +1158,20 @@ function PaymentDialog({
       await api.post(`/suppliers/invoices/${invoice.id}/payments`, {
         payments: rows.map((p) => ({
           method: p.method,
-          amount: Number(p.amount),
-          silverType: p.method === 'SILVER' ? apiSilverType(p.silverType) : undefined,
+          amount: paymentContribution(p),
+          ...(p.method === 'SILVER'
+            ? {
+                silverLines: p.silverLines
+                  .filter((l) => Number(l.weightGrams) > 0)
+                  .map((l) => ({
+                    silverType:
+                      l.silverType === 'KASR' ? 'SCRAP' : (l.silverType as 'MEN' | 'WOMEN' | 'SCRAP'),
+                    categoryId: Number(l.categoryId),
+                    carat: Number(l.carat) || 925,
+                    weightGrams: Number(l.weightGrams),
+                  })),
+              }
+            : {}),
           usdRate: p.method === 'USD' ? Number(p.usdRate) : undefined,
           silverPricePerGram:
             p.method === 'SILVER' && Number(p.silverPricePerGram) > 0
@@ -790,7 +1194,7 @@ function PaymentDialog({
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
         <form onSubmit={submit}>
           <DialogHeader>
-            <DialogTitle>إضافة دفعة</DialogTitle>
+            <DialogTitle>{edit ? 'تعديل دفعة' : 'إضافة دفعة'}</DialogTitle>
             <DialogDescription className="space-y-2">
               {Object.keys(invoice?.remainingByMethod ?? {}).length > 0 && (
                 <RemainingChips rem={invoice?.remainingByMethod} />
@@ -804,17 +1208,20 @@ function PaymentDialog({
                 value={p}
                 onChange={(v) => setPayments((prev) => prev.map((pp, idx) => (idx === i ? v : pp)))}
                 onRemove={() => setPayments((prev) => prev.filter((_, idx) => idx !== i))}
+                categories={categories}
               />
             ))}
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full gap-2"
-              onClick={() => setPayments((prev) => [...prev, emptyPayment()])}
-            >
-              <Plus className="h-4 w-4" />
-              إضافة طريقة دفع
-            </Button>
+            {!edit && (
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full gap-2"
+                onClick={() => setPayments((prev) => [...prev, emptyPayment()])}
+              >
+                <Plus className="h-4 w-4" />
+                إضافة طريقة دفع
+              </Button>
+            )}
             {paid > 0 && (
               <p className="text-xs text-muted-foreground">
                 الدفعة بالجنيه: <span className="font-semibold tabular-nums">{fmt(paid)}</span>
@@ -827,7 +1234,7 @@ function PaymentDialog({
             </Button>
             <Button type="submit" disabled={loading}>
               {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-              إضافة الدفعة
+              {edit ? 'حفظ التعديل' : 'إضافة الدفعة'}
             </Button>
           </DialogFooter>
         </form>
@@ -840,16 +1247,27 @@ function InvoicesDialog({
   open,
   onOpenChange,
   supplierId,
+  supplierName,
+  branches,
+  types,
+  categories,
   onChanged,
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
   supplierId: number | null
+  supplierName: string
+  branches: Branch[]
+  types: SystemType[]
+  categories: Category[]
   onChanged: () => void
 }) {
   const [invoices, setInvoices] = useState<SupplierInvoice[]>([])
   const [loading, setLoading] = useState(true)
   const [payTarget, setPayTarget] = useState<SupplierInvoice | null>(null)
+  const [editTarget, setEditTarget] = useState<SupplierInvoice | null>(null)
+  const [payEditTarget, setPayEditTarget] = useState<{ invoice: SupplierInvoice; payment: SupplierPayment } | null>(null)
+  const catMap = useMemo(() => new Map(categories.map((c) => [c.id, c.name])), [categories])
 
   const load = useCallback(async () => {
     if (!supplierId) return
@@ -867,6 +1285,8 @@ function InvoicesDialog({
   useEffect(() => {
     if (open) {
       setPayTarget(null)
+      setEditTarget(null)
+      setPayEditTarget(null)
       load()
     }
   }, [open, load])
@@ -908,6 +1328,20 @@ function InvoicesDialog({
                   ) : (
                     <Badge variant="destructive">متبقي</Badge>
                   )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8"
+                    title="تعديل الفاتورة"
+                    onClick={() => {
+                      setEditTarget(inv)
+                      setPayTarget(null)
+                      setPayEditTarget(null)
+                    }}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </Button>
                 </div>
 
                 {!inv.fullyPaid && Object.keys(inv.remainingByMethod ?? {}).length > 0 && (
@@ -945,7 +1379,28 @@ function InvoicesDialog({
                     <tbody>
                       {inv.items.map((it) => (
                         <tr key={it.id} className="border-b last:border-0">
-                          <td className="px-3 py-2">{it.systemType?.name ?? (it.silverType ? SILVER_TYPE_LABELS[it.silverType] : '—')}</td>
+                          <td className="px-3 py-2">
+                            {it.systemType?.name ?? (it.silverType ? SILVER_TYPE_LABELS[it.silverType] : '—')}
+                            {(it.carat != null || it.categoryId != null) && (
+                              <div className="mt-0.5 flex flex-wrap gap-1">
+                                {it.carat != null && (
+                                  <span className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium">
+                                    عيار {it.carat}
+                                  </span>
+                                )}
+                                {it.categoryId != null && (
+                                  <span className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium">
+                                    {catMap.get(it.categoryId) ?? `صنف #${it.categoryId}`}
+                                  </span>
+                                )}
+                                {it.refinedWeightGrams != null && it.refinedWeightGrams > 0 && (
+                                  <span className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                                    مُكرَّر {fmt3(it.refinedWeightGrams)} جم
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
                           <td className="px-3 py-2 tabular-nums">{fmt3(it.weightGrams)} جم</td>
                           <td className="px-3 py-2 tabular-nums">{fmt(it.pricePerGram)}</td>
                           <td className="px-3 py-2 tabular-nums font-medium">{fmt(it.price)}</td>
@@ -990,29 +1445,59 @@ function InvoicesDialog({
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
                       {inv.payments.map((p) => (
-                        <span
-                          key={p.id}
-                          className="inline-flex flex-wrap items-center gap-1 rounded-full border bg-muted/40 px-2.5 py-1 text-xs"
-                        >
+                        <div key={p.id} className="inline-flex items-center gap-0.5">
+                          <span className="inline-flex flex-wrap items-center gap-1 rounded-full border bg-muted/40 px-2.5 py-1 text-xs">
                           {PAYMENT_LABELS[p.method]}
                           <span className="font-semibold tabular-nums">{fmt3(p.amount)}</span>
                           {p.method === 'USD' && (
                             <span className="text-muted-foreground">× {fmt(p.usdRate ?? 0)}</span>
                           )}
-                          {p.method === 'SILVER' && (
+                          {p.method === 'SILVER' && (p.silverLines?.length ?? 0) > 0 && (
+                            <span className="text-muted-foreground">
+                              ·{' '}
+                              {p.silverLines.map((l) => {
+                                const lbl = SILVER_TYPE_LABELS[l.silverType] ?? l.silverType
+                                const cat = catMap.get(l.categoryId ?? -1) ?? ''
+                                return `${lbl}${cat ? ` (${cat})` : ''}${l.carat ? ` ×${l.carat}` : ''} ${fmt3(l.weightGrams)}جم`
+                              }).join(' + ')}
+                            </span>
+                          )}
+                          {p.method === 'SILVER' && (p.silverLines?.length ?? 0) === 0 && (
                             <span className="text-muted-foreground">{SILVER_TYPE_LABELS[p.silverType ?? 'KASR']} × {fmt(p.silverPricePerGram ?? 0)}</span>
                           )}
                           <span className="text-muted-foreground">= {fmt(p.egpValue)} ج.م</span>
                           <span className="text-muted-foreground">· {fmtDate(p.createdAt)}</span>
                           <span className="text-muted-foreground">· {p.user?.name ?? '—'}</span>
-                        </span>
+                          </span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-6 w-6"
+                            title="تعديل الدفعة"
+                            onClick={() => {
+                              setPayEditTarget({ invoice: inv, payment: p })
+                              setPayTarget(null)
+                            }}
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </Button>
+                        </div>
                       ))}
                     </div>
                   )}
                 </div>
 
                 {!inv.fullyPaid && (
-                  <Button variant="outline" size="sm" className="gap-2" onClick={() => setPayTarget(inv)}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="gap-2"
+                    onClick={() => {
+                      setPayTarget(inv)
+                      setPayEditTarget(null)
+                    }}
+                  >
                     <Coins className="h-4 w-4" />
                     إضافة دفعة
                   </Button>
@@ -1025,6 +1510,25 @@ function InvoicesDialog({
           open={Boolean(payTarget)}
           onOpenChange={(v) => !v && setPayTarget(null)}
           invoice={payTarget}
+          categories={categories}
+          onSaved={afterSaved}
+        />
+        <PaymentDialog
+          open={Boolean(payEditTarget)}
+          onOpenChange={(v) => !v && setPayEditTarget(null)}
+          invoice={payEditTarget?.invoice ?? null}
+          edit={payEditTarget}
+          categories={categories}
+          onSaved={afterSaved}
+        />
+        <AddInvoiceDialog
+          open={Boolean(editTarget)}
+          onOpenChange={(v) => !v && setEditTarget(null)}
+          supplier={editTarget ? { id: editTarget.supplierId, name: supplierName } : null}
+          branches={branches}
+          types={types}
+          categories={categories}
+          invoice={editTarget}
           onSaved={afterSaved}
         />
       </DialogContent>
@@ -1145,7 +1649,7 @@ function SupplierCard({
 
 export default function SuppliersPage() {
   const { branches, loading: branchesLoading } = useBranches()
-  const { types, loading: typesLoading } = useCatalog()
+  const { types, categories, loading: typesLoading } = useCatalog()
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
   const [loading, setLoading] = useState(true)
   const [createOpen, setCreateOpen] = useState(false)
@@ -1237,9 +1741,9 @@ export default function SuppliersPage() {
           ))}
         </Stagger>
       )}
+<SupplierFormDialog open={createOpen} onOpenChange={setCreateOpen} supplier={null} onSaved={refresh} />
 
-      <SupplierFormDialog open={createOpen} onOpenChange={setCreateOpen} supplier={null} branches={branches} onSaved={refresh} />
-      <SupplierFormDialog open={Boolean(editing)} onOpenChange={(v) => !v && setEditing(null)} supplier={editing} branches={branches} onSaved={refresh} />
+      <SupplierFormDialog open={Boolean(editing)} onOpenChange={(v) => !v && setEditing(null)} supplier={editing} onSaved={refresh} />
 
       <Dialog open={Boolean(deleting)} onOpenChange={(v) => !v && setDeleting(null)}>
         <DialogContent>
@@ -1274,6 +1778,7 @@ export default function SuppliersPage() {
         supplier={invoiceFor}
         branches={branches}
         types={types}
+        categories={categories}
         onSaved={refresh}
       />
 
@@ -1281,6 +1786,10 @@ export default function SuppliersPage() {
         open={Boolean(invoicesFor)}
         onOpenChange={(v) => !v && setInvoicesFor(null)}
         supplierId={invoicesFor?.id ?? null}
+        supplierName={invoicesFor?.name ?? ''}
+        branches={branches}
+        types={types}
+        categories={categories}
         onChanged={refresh}
       />
     </div>

@@ -24,6 +24,7 @@
     "socket.io-client": "^4.8.1",
     "sonner": "^2.0.8",
     "tailwind-merge": "^2.6.0",
+    "three": "^0.186.1",
     "tw-animate-css": "^1.2.0",
     "zod": "^3.25.76"
   },
@@ -32,6 +33,7 @@
     "@types/node": "^20.17.9",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
+    "@types/three": "^0.186.0",
     "@vitejs/plugin-react": "^4.3.4",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.7.2",

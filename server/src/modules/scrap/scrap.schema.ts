@@ -7,6 +7,8 @@ export const createScrapPurchaseSchema = z.object({
         name: z.string().max(100).optional().nullable(),
         rawWeightGrams: z.number().positive('الوزن الخام مطلوب'),
         carat: z.number().min(100).max(999),
+        /** صنف الكتالوج (اختياري — عند وروده يُحدّث أرصدة الأصناف) */
+        categoryId: z.number().int().positive().optional().nullable(),
         pricePerGram: z.number().min(0),
       }),
     )

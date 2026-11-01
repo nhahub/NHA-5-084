@@ -7,10 +7,13 @@ import salesRoutes from './modules/sales/sales.routes.js';
 import scrapRoutes from './modules/scrap/scrap.routes.js';
 import silverOpsRoutes from './modules/silverops/silverops.routes.js';
 import expensesRoutes from './modules/expenses/expenses.routes.js';
+import goalsRoutes from './modules/goals/goals.routes.js';
+import goalTypesRoutes from './modules/goal-types/goal-types.routes.js';
 import reportsRoutes from './modules/reports/reports.routes.js';
 import suppliersRoutes from './modules/suppliers/suppliers.routes.js';
 import dashboardRoutes from './modules/dashboard/dashboard.routes.js';
 import auditRoutes from './modules/audit/audit.routes.js';
+import openingsRoutes from './modules/openings/openings.routes.js';
 
 const router = Router();
 
@@ -25,10 +28,13 @@ router.use('/branches', salesRoutes);
 router.use('/branches', scrapRoutes);
 router.use('/branches', silverOpsRoutes);
 router.use('/branches', expensesRoutes);
+router.use('/branches', goalsRoutes);
 router.use('/branches', reportsRoutes);
 router.use('/catalog', catalogRoutes);
+router.use('/goal-types', goalTypesRoutes);
 router.use('/suppliers', suppliersRoutes);
 router.use('/dashboard', dashboardRoutes);
+router.use('/silver-openings', openingsRoutes);
 router.use('/audit', auditRoutes);
 
 export default router;

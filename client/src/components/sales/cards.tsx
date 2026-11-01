@@ -96,6 +96,7 @@ export function PurchaseCard({ p }: { p: ScrapPurchase }) {
 }
 
 export function ExpenseCard({ e, onDelete }: { e: Expense; onDelete?: () => void }) {
+  const title = e.category === 'GOAL' && e.goalName ? `هدف · ${e.goalName}` : EXPENSE_CATEGORY_LABELS[e.category]
   return (
     <section className={cardCls}>
       <div className="flex flex-wrap items-center justify-between gap-2 p-4">
@@ -104,7 +105,7 @@ export function ExpenseCard({ e, onDelete }: { e: Expense; onDelete?: () => void
             <Wallet className="h-5 w-5 text-red-600 dark:text-red-400" />
           </div>
           <div>
-            <p className="font-semibold">{EXPENSE_CATEGORY_LABELS[e.category]}</p>
+            <p className="font-semibold">{title}</p>
             <p className="text-xs text-muted-foreground">
               {new Date(e.createdAt).toLocaleString('ar-EG')} · {e.user?.name ?? '—'}
             </p>
@@ -117,7 +118,7 @@ export function ExpenseCard({ e, onDelete }: { e: Expense; onDelete?: () => void
           >
             − {fmt(e.amount)} جنيه
           </p>
-          {onDelete && (
+          {onDelete && e.goalPaymentId == null && (
             <button
               type="button"
               onClick={onDelete}

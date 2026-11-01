@@ -9,7 +9,9 @@ import {
   LogOut,
   Menu,
   Package,
+  Scale,
   Store,
+  Target,
   Truck,
   Users,
   X,
@@ -29,7 +31,9 @@ const navItems = [
 ]
 
 const adminItems = [
+  { to: '/silver-openings', label: 'الوزن الافتتاحي', icon: Scale, end: false },
   { to: '/suppliers', label: 'الموردين', icon: Truck, end: false },
+  { to: '/goal-types', label: 'أصناف الأهداف', icon: Target, end: false },
   { to: '/users', label: 'المستخدمين', icon: Users, end: false },
 ]
 

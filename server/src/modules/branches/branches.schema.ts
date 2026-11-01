@@ -4,6 +4,7 @@ export const createBranchSchema = z.object({
   name: z.string().min(2, 'اسم الفرع مطلوب').max(100),
   address: z.string().max(255).optional().nullable(),
   phone: z.string().max(30).optional().nullable(),
+  branchOrder: z.number().int().min(0).optional(),
 });
 
 export const updateBranchSchema = z
@@ -11,6 +12,7 @@ export const updateBranchSchema = z
     name: z.string().min(2).max(100).optional(),
     address: z.string().max(255).optional().nullable(),
     phone: z.string().max(30).optional().nullable(),
+    branchOrder: z.number().int().min(0).optional(),
   })
   .refine((v) => Object.keys(v).length > 0, { message: 'لا توجد بيانات للتعديل' });
 

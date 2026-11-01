@@ -9,11 +9,12 @@ import { MIN_STOCK, SILVER_TYPES } from '../../db/bootstrap.js';
 
 export async function listBranches(req: Request, res: Response): Promise<void> {
   const isAdmin = req.user!.role === 'ADMIN';
+  const orderBy = [{ branchOrder: 'asc' as const }, { id: 'asc' as const }];
   const branches = isAdmin
-    ? await prisma.branch.findMany({ orderBy: { id: 'asc' }, include: { silverStocks: true, bullions: true } })
+    ? await prisma.branch.findMany({ orderBy, include: { silverStocks: true, bullions: true } })
     : await prisma.branch.findMany({
         where: { users: { some: { id: req.user!.id } } },
-        orderBy: { id: 'asc' },
+        orderBy,
         include: { silverStocks: true, bullions: true },
       });
 
@@ -39,6 +40,7 @@ export async function listBranches(req: Request, res: Response): Promise<void> {
       return {
         id: branch.id,
         name: branch.name,
+        branchOrder: branch.branchOrder,
         silver: { ...silverBase, bullionGrams: bullionRefined },
         avgSilverPrice: avgByBranch.get(branch.id) ?? 0,
       };
@@ -112,13 +114,18 @@ export async function getBranch(req: Request, res: Response): Promise<void> {
 }
 
 export async function createBranch(req: Request, res: Response): Promise<void> {
-  const { name, address, phone } = req.body;
+  const { name, address, phone, branchOrder } = req.body;
 
   const existing = await prisma.branch.findUnique({ where: { name } });
   if (existing) throw new AppError(409, 'اسم الفرع موجود بالفعل');
 
   const branch = await prisma.branch.create({
-    data: { name, address, phone },
+    data: {
+      name,
+      address,
+      phone,
+      branchOrder: branchOrder ?? (await nextBranchOrder()),
+    },
   });
 
   // أنشئ أرصدة الفضة الافتراضية للفرع الجديد مباشرة (نفس منطق البذر) — حتى يعمل
@@ -133,7 +140,7 @@ export async function createBranch(req: Request, res: Response): Promise<void> {
     skipDuplicates: true,
   });
 
-  emitToAdmins('branch:created', { id: branch.id, name: branch.name });
+  emitToAdmins('branch:created', { id: branch.id, name: branch.name, branchOrder: branch.branchOrder });
 
   await audit({
     actorId: req.user!.id,
@@ -150,7 +157,7 @@ export async function createBranch(req: Request, res: Response): Promise<void> {
 
 export async function updateBranch(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
-  const { name, address, phone } = req.body;
+  const { name, address, phone, branchOrder } = req.body;
 
   const existing = await prisma.branch.findUnique({ where: { id } });
   if (!existing) throw new AppError(404, 'الفرع غير موجود');
@@ -158,8 +165,11 @@ export async function updateBranch(req: Request, res: Response): Promise<void> {
   const dup = name !== undefined ? await prisma.branch.findUnique({ where: { name } }) : null;
   if (dup && dup.id !== id) throw new AppError(409, 'اسم الفرع موجود بالفعل');
 
-  const branch = await prisma.branch.update({ where: { id }, data: { name, address, phone } });
-  emitToAdmins('branch:updated', { id: branch.id, name: branch.name });
+  const branch = await prisma.branch.update({
+    where: { id },
+    data: { name, address, phone, branchOrder },
+  });
+  emitToAdmins('branch:updated', { id: branch.id, name: branch.name, branchOrder: branch.branchOrder });
 
   await audit({
     actorId: req.user!.id,
@@ -167,11 +177,17 @@ export async function updateBranch(req: Request, res: Response): Promise<void> {
     action: 'BRANCH_UPDATE',
     entity: 'BRANCH',
     entityId: id,
-    detail: { name, address, phone },
+    detail: { name, address, phone, branchOrder },
     ip: req.ip,
   });
 
   res.json({ branch });
+}
+
+/** أصغر رقم ترتيب تالٍ لتفرع جديد (يظهر آخر الفروع) */
+async function nextBranchOrder(): Promise<number> {
+  const last = await prisma.branch.findFirst({ orderBy: [{ branchOrder: 'desc' }, { id: 'desc' }] });
+  return (last?.branchOrder ?? 0) + 1;
 }
 
 export async function deleteBranch(req: Request, res: Response): Promise<void> {
@@ -274,10 +290,15 @@ export async function updateSilverStock(req: Request, res: Response): Promise<vo
   const type = req.params.type as 'MEN' | 'WOMEN' | 'SCRAP';
   const { currentGrams, minStockGrams } = req.body;
 
-  const stock = await prisma.silverStock.findUnique({
+  // صف مخزون مفقود (فرع قديم أو صف اتمسح) → ننشئه بلا أثر محاسبي ثم نطبق التعديل.
+  let stock = await prisma.silverStock.findUnique({
     where: { branchId_type: { branchId, type } },
   });
-  if (!stock) throw new AppError(404, 'رصيد الفضة غير موجود لهذا النوع');
+  if (!stock) {
+    stock = await prisma.silverStock.create({
+      data: { branchId, type: type as SilverType, currentGrams: 0, minStockGrams: 0 },
+    });
+  }
 
   await prisma.$transaction(async (tx) => {
     if (currentGrams !== undefined) {

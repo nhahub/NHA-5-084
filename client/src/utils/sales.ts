@@ -203,6 +203,7 @@ export function buildReceiptHtml(sale: Sale, branchName: string) {
   const css = `
   *{box-sizing:border-box;margin:0;padding:0}
   body{font-family:'Segoe UI',Tahoma,Arial,sans-serif;max-width:340px;margin:0 auto;padding:16px;color:#000;background:#fff}
+  .basmala{text-align:center;margin-bottom:12px;padding:0 4px;font-size:18px;font-weight:700;color:#14532d;font-family:'Amiri','Traditional Arabic','Segoe UI',serif;line-height:1.9}
   .header{text-align:center;border-bottom:2px solid #000;padding-bottom:8px}
   .header h1{margin:0;font-size:19px;font-weight:800;letter-spacing:.5px}
   .header .branch{margin:4px 0 0;font-size:13px;font-weight:700}
@@ -217,6 +218,7 @@ export function buildReceiptHtml(sale: Sale, branchName: string) {
   .pay{font-size:10px;color:#555;margin-top:10px}`
 
   const inner = `
+  <p class="basmala">﴿وَأَقِيمُوا الْوَزْنَ بِالْقِسْطِ وَلَا تُخْسِرُوا الْمِيزَانَ﴾</p>
   <div class="header">
     <h1>Elkhalil Silver</h1>
     <p class="branch">فرع: ${branchName}</p>
@@ -304,6 +306,8 @@ export function buildWhatsAppMessage(sale: Sale, branchName: string) {
   }
 
   const lines: string[] = []
+  lines.push('﴿وَأَقِيمُوا الْوَزْنَ بِالْقِسْطِ وَلَا تُخْسِرُوا الْمِيزَانَ﴾')
+  lines.push('')
   lines.push(`🧾 إيصال #${sale.id} — فرع: ${branchName}`)
   lines.push(`📅 ${new Date(sale.createdAt).toLocaleString('ar-EG')}`)
   if (sale.customerName) lines.push(`👤 العميل: ${sale.customerName}`)

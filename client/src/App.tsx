@@ -11,7 +11,10 @@ const SilverPage = lazy(() => import('@/pages/SilverPage'))
 const UsersPage = lazy(() => import('@/pages/UsersPage'))
 const CatalogPage = lazy(() => import('@/pages/CatalogPage'))
 const BranchSalesPage = lazy(() => import('@/pages/BranchSalesPage'))
+const BranchGoalsPage = lazy(() => import('@/pages/BranchGoalsPage'))
 const SuppliersPage = lazy(() => import('@/pages/SuppliersPage'))
+const GoalTypesPage = lazy(() => import('@/pages/GoalTypesPage'))
+const MonthlyOpeningPage = lazy(() => import('@/pages/MonthlyOpeningPage'))
 
 function Protected({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth()
@@ -61,6 +64,7 @@ export default function App() {
           <Route path="branches" element={<BranchesPage />} />
           <Route path="branches/:branchId/silver" element={<SilverPage />} />
           <Route path="branches/:branchId/sales" element={<BranchSalesPage />} />
+          <Route path="branches/:branchId/goals" element={<BranchGoalsPage />} />
           <Route path="users" element={<UsersPage />} />
           <Route path="catalog" element={<CatalogPage />} />
           <Route
@@ -68,6 +72,22 @@ export default function App() {
             element={
               <AdminOnly>
                 <SuppliersPage />
+              </AdminOnly>
+            }
+          />
+          <Route
+            path="goal-types"
+            element={
+              <AdminOnly>
+                <GoalTypesPage />
+              </AdminOnly>
+            }
+          />
+          <Route
+            path="silver-openings"
+            element={
+              <AdminOnly>
+                <MonthlyOpeningPage />
               </AdminOnly>
             }
           />

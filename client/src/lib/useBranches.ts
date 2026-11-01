@@ -12,6 +12,10 @@ function patchSilver(b: Branch, e: StockEvent): Branch {
   return { ...b, silver: { ...b.silver, [key]: e.currentGrams } }
 }
 
+function sortBranches(list: Branch[]): Branch[] {
+  return [...list].sort((a, b) => (a.branchOrder ?? a.id) - (b.branchOrder ?? b.id))
+}
+
 export function useBranches() {
   const [branches, setBranches] = useState<Branch[]>([])
   const [loading, setLoading] = useState(true)
@@ -20,7 +24,7 @@ export function useBranches() {
   const refresh = useCallback(async () => {
     try {
       const data = await api.get<{ items: Branch[] }>('/branches')
-      setBranches(data.items)
+      setBranches(sortBranches(data.items))
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'حدث خطأ')
@@ -40,9 +44,11 @@ export function useBranches() {
       setBranches((prev) => prev.map((b) => (b.id === ev.branchId ? patchSilver(b, ev) : b)))
     }
     const onBranchCreated = (b: Branch) =>
-      setBranches((prev) => (prev.some((x) => x.id === b.id) ? prev : [...prev, b]))
+      setBranches((prev) => (prev.some((x) => x.id === b.id) ? prev : sortBranches([...prev, b])))
     const onBranchUpdated = (b: Branch) =>
-      setBranches((prev) => prev.map((x) => (x.id === b.id ? { ...x, name: b.name } : x)))
+      setBranches((prev) =>
+        sortBranches(prev.map((x) => (x.id === b.id ? { ...x, name: b.name, branchOrder: b.branchOrder ?? x.branchOrder } : x))),
+      )
     const onBranchDeleted = (p: { id: number }) =>
       setBranches((prev) => prev.filter((x) => x.id !== p.id))
 

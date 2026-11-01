@@ -11,6 +11,7 @@ import {
   Scale,
   Sparkles,
   Store,
+  Target,
   Trash2,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -53,10 +54,14 @@ function BranchFormDialog({
   onSaved: () => void
 }) {
   const [name, setName] = useState('')
+  const [orderInput, setOrderInput] = useState('')
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
-    if (open) setName(branch?.name ?? '')
+    if (open) {
+      setName(branch?.name ?? '')
+      setOrderInput(branch?.branchOrder != null ? String(branch.branchOrder) : '')
+    }
   }, [open, branch])
 
   async function submit(e: React.FormEvent) {
@@ -64,11 +69,14 @@ function BranchFormDialog({
     if (!name.trim()) return
     setLoading(true)
     try {
+      const body: Record<string, unknown> = { name: name.trim() }
+      const order = Number(orderInput.trim())
+      if (orderInput.trim() !== '' && Number.isInteger(order) && order >= 0) body.branchOrder = order
       if (branch) {
-        await api.patch(`/branches/${branch.id}`, { name: name.trim() })
+        await api.patch(`/branches/${branch.id}`, body)
         toast.success('تم تعديل الفرع')
       } else {
-        await api.post('/branches', { name: name.trim() })
+        await api.post('/branches', body)
         toast.success('تم إنشاء الفرع')
       }
       onSaved()
@@ -96,6 +104,15 @@ function BranchFormDialog({
               onChange={(e) => setName(e.target.value)}
               placeholder="مثال: فرع وسط البلد"
               autoFocus
+            />
+            <Label htmlFor="branch-order">الترتيب (اختياري)</Label>
+            <Input
+              id="branch-order"
+              type="number"
+              min={0}
+              value={orderInput}
+              onChange={(e) => setOrderInput(e.target.value)}
+              placeholder="الأصغر يظهر أولاً — فارغ = آخر الفروع"
             />
           </div>
           <DialogFooter>
@@ -323,7 +340,7 @@ export default function BranchesPage() {
                       <div className="min-w-0">
                         <p className="truncate font-bold">{b.name}</p>
                         <p className="text-xs text-primary-foreground/80">
-                          فرع #{b.id}
+                          الترتيب #{b.branchOrder ?? b.id}
                         </p>
                       </div>
                     </div>
@@ -389,6 +406,13 @@ export default function BranchesPage() {
                     <Link to={`/branches/${b.id}/sales`}>
                       <Receipt className="h-4 w-4" />
                       مبيعات الفرع
+                      <ArrowLeft className="ms-auto h-4 w-4 rtl:rotate-180" />
+                    </Link>
+                  </Button>
+                  <Button asChild variant="outline" className="w-full gap-2">
+                    <Link to={`/branches/${b.id}/goals`}>
+                      <Target className="h-4 w-4" />
+                      أهداف الفرع
                       <ArrowLeft className="ms-auto h-4 w-4 rtl:rotate-180" />
                     </Link>
                   </Button>

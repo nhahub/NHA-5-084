@@ -101,6 +101,7 @@ export default function BranchSalesPage() {
   const [weight, setWeight] = useState("");
   const [ppg, setPpg] = useState("");
   const [price, setPrice] = useState("");
+  const [costPrice, setCostPrice] = useState("");
   const [workshopShare, setWorkshopShare] = useState("");
 
   const [avgCosts, setAvgCosts] = useState<{
@@ -115,6 +116,7 @@ export default function BranchSalesPage() {
   const [bullionPick, setBullionPick] = useState("");
   const [bullionCount, setBullionCount] = useState("");
   const [bullionPpg, setBullionPpg] = useState("");
+  const [bullionPrice, setBullionPrice] = useState("");
 
   const [cart, setCart] = useState<CartItem[]>([]);
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([
@@ -211,11 +213,13 @@ export default function BranchSalesPage() {
 
   const isSilver = typeKey !== "workshop" && typeKey !== "bullion";
   const isWeightBased = isSilver && selectedCategory?.soldByWeight !== false;
+  const isPiece = isSilver && selectedCategory?.soldByWeight === false;
 
   const clearNumberFields = useCallback(() => {
     setWeight("");
     setPpg("");
     setPrice("");
+    setCostPrice("");
     setWorkshopShare("");
   }, []);
 
@@ -228,6 +232,7 @@ export default function BranchSalesPage() {
       setBullionPick("");
       setBullionCount("");
       setBullionPpg("");
+      setBullionPrice("");
     },
     [clearNumberFields],
   );
@@ -267,6 +272,10 @@ export default function BranchSalesPage() {
     let total = 0;
     for (const it of cart) {
       if (it.categoryType === "ITEM") {
+        if (it.costPrice != null) {
+          total += it.price - it.costPrice;
+          continue;
+        }
         const basis =
           it.typeSlug === "women"
             ? avgCosts.women
@@ -311,6 +320,17 @@ export default function BranchSalesPage() {
         }
         const original = round3(c * picked.weightPerBullion);
         const refined = round3((original / 925) * 999);
+        let t =
+          bullionPrice !== ""
+            ? round2(Number(bullionPrice))
+            : round2(original * g);
+        if (!t || t <= 0) {
+          t = round2(original * g);
+        }
+        if (!t || t <= 0) {
+          toast.error("أدخل الإجمالي أو سعر الجرام");
+          return;
+        }
         setCart((prev) => [
           ...prev,
           {
@@ -321,7 +341,7 @@ export default function BranchSalesPage() {
             carat: "999",
             weightGrams: refined,
             pricePerGram: g,
-            price: round2(original * g),
+            price: t,
             bullionTypeId: picked.bullionTypeId,
             bullionTypeName: picked.bullionTypeName,
             weightPerBullion: picked.weightPerBullion,
@@ -332,6 +352,7 @@ export default function BranchSalesPage() {
         ]);
         setBullionCount("");
         setBullionPpg("");
+        setBullionPrice("");
         setBullionPick("");
         return;
       }
@@ -396,6 +417,11 @@ export default function BranchSalesPage() {
             return;
           }
         }
+        const cp = Number(costPrice);
+        if (selectedCategory.soldByWeight === false && !(cp >= 0)) {
+          toast.error("أدخل تكلفة القطعة");
+          return;
+        }
         const c = carat || null;
         const refinedGrams =
           c && c !== "925" ? Math.min(w, round3((w * Number(c)) / 925)) : w;
@@ -411,6 +437,7 @@ export default function BranchSalesPage() {
             weightGrams: w,
             pricePerGram: p,
             price: round2(t),
+            costPrice: selectedCategory.soldByWeight === false ? round2(cp) : null,
             originalGrams: w,
             refinedGrams,
           },
@@ -423,6 +450,7 @@ export default function BranchSalesPage() {
       weight,
       ppg,
       price,
+      costPrice,
       carat,
       calc,
       clearNumberFields,
@@ -431,6 +459,7 @@ export default function BranchSalesPage() {
       bullionPick,
       bullionCount,
       bullionPpg,
+      bullionPrice,
       workshopShare,
     ],
   );
@@ -505,6 +534,7 @@ export default function BranchSalesPage() {
                   weightPerBullion: it.weightPerBullion!,
                   count: it.bullionCount!,
                   pricePerGram: it.pricePerGram,
+                  price: it.price,
                   itemName: it.categoryName,
                   itemType: "BULLION" as const,
                   quantity: it.bullionCount!,
@@ -530,6 +560,7 @@ export default function BranchSalesPage() {
                         : "MEN",
                   quantity: 1,
                   unitPrice: it.price,
+                  costPrice: it.costPrice != null ? it.costPrice : undefined,
                   workshopShare: it.workshopShare,
                 },
           ),
@@ -950,6 +981,8 @@ export default function BranchSalesPage() {
                     setCount={setBullionCount}
                     ppg={bullionPpg}
                     setPpg={setBullionPpg}
+                    price={bullionPrice}
+                    setPrice={setBullionPrice}
                   />
                 )}
 
@@ -1175,13 +1208,13 @@ export default function BranchSalesPage() {
                 {!isWeightBased && typeKey !== "bullion" && (
                   <div className="space-y-3">
                     <div
-                      className={`grid gap-3 ${typeKey === "workshop" ? "sm:grid-cols-2" : ""}`}
+                      className={`grid gap-3 ${typeKey === "workshop" ? "sm:grid-cols-2" : isPiece ? "sm:grid-cols-2" : ""}`}
                     >
                       <div className="space-y-1.5">
                         <label htmlFor="t2" className={labelCls}>
                           {typeKey === "workshop"
                             ? "المبلغ المستلم من العميل"
-                            : "السعر"}
+                            : "سعر القطعة"}
                         </label>
                         <input
                           id="t2"
@@ -1196,6 +1229,25 @@ export default function BranchSalesPage() {
                           onChange={(e) => setField("price", e.target.value)}
                         />
                       </div>
+                      {isPiece && (
+                        <div className="space-y-1.5">
+                          <label htmlFor="cp" className={labelCls}>
+                            تكلفة القطعة (مطلوب)
+                          </label>
+                          <input
+                            id="cp"
+                            dir="ltr"
+                            type="number"
+                            inputMode="decimal"
+                            min={0}
+                            step="0.01"
+                            className={inputCls}
+                            placeholder="التكلفة على المحل"
+                            value={costPrice}
+                            onChange={(e) => setCostPrice(e.target.value)}
+                          />
+                        </div>
+                      )}
                       {typeKey === "workshop" && (
                         <div className="space-y-1.5">
                           <label htmlFor="ws" className={labelCls}>
@@ -1216,6 +1268,17 @@ export default function BranchSalesPage() {
                         </div>
                       )}
                     </div>
+                    {isPiece && Number(price) > 0 && Number(costPrice) >= 0 && (
+                      <div className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-2.5 text-sm">
+                        <p className="font-semibold text-primary">
+                          ربح القطعة المتوقع = {fmt(num(price))} − {fmt(Number(costPrice) || 0)} ={" "}
+                          {fmt(round2(num(price) - (Number(costPrice) || 0)))} جنيه
+                          <span className="ms-2 text-xs font-normal text-muted-foreground">
+                            (تُحتسب التكلفة من القطعة مباشرة ولا تُخصم من رصيد الفضة)
+                          </span>
+                        </p>
+                      </div>
+                    )}
                     {typeKey === "workshop" && Number(price) > 0 && (
                       <div className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-2.5 text-sm">
                         <p className="font-semibold text-primary">

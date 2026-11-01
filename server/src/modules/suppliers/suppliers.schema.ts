@@ -5,7 +5,6 @@ export const createSupplierSchema = z.object({
   name: z.string().min(2, 'اسم المورد مطلوب').max(100),
   phone: phoneSchema.nullable().optional(),
   address: z.string().max(255).optional().nullable(),
-  branchId: z.number().int().positive(),
 });
 
 export const updateSupplierSchema = z
@@ -13,7 +12,6 @@ export const updateSupplierSchema = z
     name: z.string().min(2).max(100).optional(),
     phone: phoneSchema.optional(),
     address: z.string().max(255).optional().nullable(),
-    branchId: z.number().int().positive().optional(),
   })
   .refine((v) => Object.keys(v).length > 0, { message: 'لا توجد بيانات للتعديل' });
 

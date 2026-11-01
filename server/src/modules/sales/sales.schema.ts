@@ -21,6 +21,12 @@ export const createSaleSchema = z
           /** الوزن الخام للسطر (قبل التحييف) — إلزامي للأصناف الموزونة، صفر لأعمال الورشة */
           weightGrams: z.number().min(0).optional().nullable(),
           unitPrice: z.number().positive(),
+          /** سعر الجرام الصريح للأصناف الموزونة — إن لم يُرسل يُشتق من unitPrice ÷ الوزن */
+          pricePerGram: z.coerce.number().min(0).optional().nullable(),
+          /** السعر الإجمالي للسطر كما أدخله المستخدم — إن وُجد فهو المرجع ولا يُعاد حسابه من الوزن×سعر الجرام */
+          price: z.coerce.number().min(0).optional().nullable(),
+          /** تكلفة القطعة وقت البيع — إلزامي للبيع بالقطعة (itemType + وزن صفر) */
+          costPrice: z.number().min(0).optional().nullable(),
           workshopShare: z.number().min(0).optional().nullable(),
           /** بيانات السبائك — إلزامي عندما itemType=BULLION */
           bullion: bullionInput.optional(),
@@ -53,8 +59,8 @@ export const createSaleSchema = z
       if (isBullion && !it.bullion) {
         ctx.addIssue({ code: 'custom', path: ['items', i, 'bullion'], message: 'بيانات السبيكة مطلوبة' });
       }
-      if (!isBullion && it.itemType && !(it.weightGrams ?? 0 > 0)) {
-        ctx.addIssue({ code: 'custom', path: ['items', i, 'weightGrams'], message: 'الوزن بالجرام مطلوب للصنف الموزون' });
+      if (!isBullion && it.itemType && !it.costPrice && !(it.weightGrams ?? 0 > 0)) {
+        ctx.addIssue({ code: 'custom', path: ['items', i, 'weightGrams'], message: 'الوزن بالجرام مطلوب للصنف الموزون — أو حدد تكلفة القطعة للبيع بالقطعة' });
       }
       if (
         !isBullion &&
@@ -91,6 +97,10 @@ export const updateSaleSchema = z.object({
         weightGrams: z.coerce.number().min(0).optional(),
         pricePerGram: z.coerce.number().min(0).optional(),
         price: z.coerce.number().min(0).optional(),
+        quantity: z.coerce.number().int().positive().optional(),
+        /** بيانات السبيكة — عند إرسالها يُعالج السطر كسبيكة (وإن اختلف عن النوع السابق يُحوَّل) */
+        bullion: bullionInput.optional().nullable(),
+        costPrice: z.coerce.number().min(0).optional().nullable(),
         workshopShare: z.coerce.number().min(0).optional().nullable(),
       }),
     )

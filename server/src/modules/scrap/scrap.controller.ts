@@ -53,6 +53,7 @@ export function serializeScrapPurchase(p: PurchaseWithRelations) {
       weightGrams: i.rawWeightGrams.toNumber(),
       rawWeightGrams: i.rawWeightGrams.toNumber(),
       carat: i.carat.toNumber(),
+      categoryId: i.categoryId ?? null,
       refinedWeightGrams: i.refinedWeightGrams.toNumber(),
       pricePerGram: i.pricePerGram.toNumber(),
       price: i.price.toNumber(),
@@ -60,21 +61,21 @@ export function serializeScrapPurchase(p: PurchaseWithRelations) {
   };
 }
 
-// â•â•â•â•â•â•â•â•â•â•â• Ø´Ø±Ø§Ø¡ ÙƒØ³Ø± Ù…Ù† Ø¹Ù…ÙŠÙ„ â€” Ø¯ÙØ¹ ØµØ§Ø¯Ø± + Ø¥Ø¶Ø§ÙØ© Ù…Ø­ÙŠÙŽÙ‘Ù Ù„Ø±ØµÙŠØ¯ SCRAP â•â•â•â•â•â•â•â•â•â•â•
+// ═══════════ شراء كسر من عميل — دفع صادر + إضافة محيَّف لرصيد SCRAP ═══════════
 
 export async function createScrapPurchase(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
   const { items, payments, note, total: manualTotal = 0 } = req.body as CreateScrapPurchaseInput;
 
   const branch = await prisma.branch.findUnique({ where: { id: branchId } });
-  if (!branch) throw new AppError(404, 'Ø§Ù„ÙØ±Ø¹ ØºÙŠØ± Ù…ÙˆØ¬ÙˆØ¯');
+  if (!branch) throw new AppError(404, 'الفرع غير موجود');
 
-  // Ø§Ù„ØªØ­ÙŠÙŠÙ ÙˆØ§Ù„Ø³Ø¹Ø± ÙŠÙØ­Ø³Ø¨ Ø¹Ù„Ù‰ Ø§Ù„ÙˆØ²Ù† Ø§Ù„Ù…Ø­ÙŠÙŽÙ‘Ù
+  // التحييف والسعر يُحسب على الوزن المحيَّف
   let itemSum = 0;
   let totalRefined = 0;
   const normalized = items.map((it) => {
     const raw = round3(Number(it.rawWeightGrams));
-    if (raw <= 0) throw new AppError(400, 'Ø§Ù„ÙˆØ²Ù† Ø§Ù„Ø®Ø§Ù… ØºÙŠØ± ØµØ§Ù„Ø­');
+    if (raw <= 0) throw new AppError(400, 'الوزن الخام غير صالح');
     const carat = Number(it.carat);
     const refined = refineWeight(raw, carat);
     const ppg = round2(Number(it.pricePerGram));
@@ -85,6 +86,7 @@ export async function createScrapPurchase(req: Request, res: Response): Promise<
       name: it.name ?? null,
       rawWeightGrams: new Prisma.Decimal(raw),
       carat: new Prisma.Decimal(carat),
+      ...(it.categoryId != null ? { categoryId: it.categoryId } : {}),
       pricePerGram: new Prisma.Decimal(ppg),
       refinedWeightGrams: new Prisma.Decimal(refined),
       price: new Prisma.Decimal(price),
@@ -95,7 +97,7 @@ export async function createScrapPurchase(req: Request, res: Response): Promise<
 
   const paidSum = round2(payments.reduce((a, p) => a + Number(p.amount), 0));
   if (Math.abs(paidSum - total) > 0.009) {
-    throw new AppError(400, `Ù…Ø¬Ù…ÙˆØ¹ Ø§Ù„Ø¯ÙØ¹Ø§Øª (${paidSum}) Ù„Ø§ ÙŠØ³Ø§ÙˆÙŠ Ø¥Ø¬Ù…Ø§Ù„ÙŠ Ø§Ù„Ø´Ø±Ø§Ø¡ (${total})`);
+    throw new AppError(400, `مجموع الدفعات (${paidSum}) لا يساوي إجمالي الشراء (${total})`);
   }
 
   const purchase = await prisma.$transaction(async (tx) => {
@@ -118,17 +120,23 @@ export async function createScrapPurchase(req: Request, res: Response): Promise<
       include: PURCHASE_INCLUDE,
     });
 
-    // Ø§Ù„ÙƒØ³Ø± Ø§Ù„Ù…Ø­ÙŠÙŽÙ‘Ù ÙŠØ¯Ø®Ù„ Ø±ØµÙŠØ¯ SCRAP â€” Ø­Ø±ÙƒØ© ÙˆØ§Ø­Ø¯Ø© Ù…Ø¬Ù…Ù‘Ø¹Ø©
-    await moveSilver(tx, {
-      branchId,
-      type: SilverType.SCRAP,
-      deltaGrams: totalRefined,
-      reason: 'SCRAP_IN',
-      docType: 'SCRAP_PURCHASE',
-      docId: created.id,
-      userId: req.user!.id,
-      note: `Ø´Ø±Ø§Ø¡ ÙƒØ³Ø± #${created.id}`,
-    });
+    // الكسر المحيّف يدخل رصيد SCRAP — حركة لكل سطر لأن كل سطر قد يحمل صنفًا مستقلة
+    for (const it of normalized) {
+      await moveSilver(tx, {
+        branchId,
+        type: SilverType.SCRAP,
+        deltaGrams: it.refinedWeightGrams.toNumber(),
+        ...(it.carat != null ? { carat: it.carat.toNumber() } : {}),
+        ...(it.categoryId != null ? { categoryId: it.categoryId } : {}),
+        // سعر جرام هذا السطر يدخل المتوسط المرجح المتحرك لرصيد الكسر
+        pricePerGram: it.pricePerGram.toNumber(),
+        reason: 'SCRAP_IN',
+        docType: 'SCRAP_PURCHASE',
+        docId: created.id,
+        userId: req.user!.id,
+        note: `شراء كسر #${created.id}`,
+      });
+    }
 
     return created;
   });
@@ -172,7 +180,7 @@ export async function listScrapPurchases(req: Request, res: Response): Promise<v
   });
 }
 
-// â•â•â•â•â•â•â•â•â•â•â• ØªØ³Ù„ÙŠÙ… ÙØ¶Ø© Ù„ØªØ§Ø¬Ø± â€” Ø®ØµÙ… Ù…Ù† Ø§Ù„Ù…ØµØ¯Ø± + Ø±Ø¨Ø­ Ù„Ø­Ø¸ÙŠ â•â•â•â•â•â•â•â•â•â•â•
+// ═══════════ تسليم فضة لتاجر — خصم من المصدر + ربح لحظي ═══════════
 
 const DELIVERY_INCLUDE = {
   payments: true,
@@ -205,7 +213,7 @@ export function serializeScrapDelivery(d: DeliveryWithRelations) {
   };
 }
 
-/** Ù…Ø¹Ø§ÙŠÙ†Ø© Ø§Ù„Ø±Ø¨Ø­ Ù‚Ø¨Ù„ Ø§Ù„ØªØ£ÙƒÙŠØ¯ â€” ÙŠØ³ØªØ®Ø¯Ù…Ù‡Ø§ Ø§Ù„ÙˆØ§Ø¬Ù‡Ø© Ù„Ø¹Ø±Ø¶ Ø§Ù„Ù‚ÙŠÙ… Ø§Ù„Ù…ØªÙˆÙ‚Ø¹Ø© */
+/** معاينة الربح قبل التأكيد — يستخدمها الواجهة لعرض القيم المتوقعة */
 export async function previewDelivery(req: Request, res: Response): Promise<void> {
   const branchId = Number(req.params.id);
   const sourceType = req.query.sourceType as SilverType;
@@ -213,9 +221,9 @@ export async function previewDelivery(req: Request, res: Response): Promise<void
   const pricePerGram = Number(req.query.pricePerGram);
 
   if (!['MEN', 'WOMEN', 'SCRAP', 'BULLION'].includes(sourceType)) {
-    throw new AppError(400, 'Ù†ÙˆØ¹ Ø§Ù„Ù…ØµØ¯Ø± ØºÙŠØ± ØµØ§Ù„Ø­');
+    throw new AppError(400, 'نوع المصدر غير صالح');
   }
-  if (!(weightGrams > 0) || !(pricePerGram > 0)) throw new AppError(400, 'Ù‚ÙŠÙ… ØºÙŠØ± ØµØ§Ù„Ø­Ø©');
+  if (!(weightGrams > 0) || !(pricePerGram > 0)) throw new AppError(400, 'قيم غير صالحة');
 
   return prisma.$transaction(async (tx) => {
     // التكلفة تُحسب دائمًا على متوسط شراء الكسر مهما كان نوع رصيد المصدر
@@ -268,7 +276,7 @@ export async function createScrapDelivery(req: Request, res: Response): Promise<
   const { sourceType, weightGrams, pricePerGram, payments, note } = req.body as CreateScrapDeliveryInput;
 
   const branch = await prisma.branch.findUnique({ where: { id: branchId } });
-  if (!branch) throw new AppError(404, 'Ø§Ù„ÙØ±Ø¹ ØºÙŠØ± Ù…ÙˆØ¬ÙˆØ¯');
+  if (!branch) throw new AppError(404, 'الفرع غير موجود');
 
   const weight = round3(Number(weightGrams));
   const ppg = round2(Number(pricePerGram));
@@ -313,7 +321,7 @@ export async function createScrapDelivery(req: Request, res: Response): Promise<
       docType: 'SCRAP_DELIVERY',
       docId: created.id,
       userId: req.user!.id,
-      note: `ØªØ³Ù„ÙŠÙ… ÙƒØ³Ø± #${created.id}`,
+      note: `تسليم كسر #${created.id}`,
     });
 
     return created;

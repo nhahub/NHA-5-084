@@ -8,6 +8,9 @@ import {
   createInvoiceSchema,
   listInvoicesSchema,
   paramInvoiceSchema,
+  paramPaymentSchema,
+  supplierPaymentInput,
+  updateInvoiceSchema,
 } from './supplier-invoices.schema.js';
 import {
   createSupplier,
@@ -22,6 +25,8 @@ import {
   deleteInvoice,
   getInvoice,
   listSupplierInvoices,
+  updateInvoice,
+  updateInvoicePayment,
 } from './supplier-invoices.controller.js';
 
 const router = Router();
@@ -31,6 +36,13 @@ router.use(requireAuth, requireAdmin);
 // ═══ فواتير الموردين — مسارات محددة قبل /:id ═══
 router.get('/invoices/:invoiceId', validate(paramInvoiceSchema, 'params'), asyncHandler(getInvoice));
 router.delete('/invoices/:invoiceId', validate(paramInvoiceSchema, 'params'), asyncHandler(deleteInvoice));
+router.patch('/invoices/:invoiceId', validate(paramInvoiceSchema, 'params'), validate(updateInvoiceSchema), asyncHandler(updateInvoice));
+router.patch(
+  '/invoices/:invoiceId/payments/:paymentId',
+  validate(paramPaymentSchema, 'params'),
+  validate(supplierPaymentInput),
+  asyncHandler(updateInvoicePayment),
+);
 router.post(
   '/invoices/:invoiceId/payments',
   validate(paramInvoiceSchema, 'params'),

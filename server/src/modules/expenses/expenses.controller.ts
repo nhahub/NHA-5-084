@@ -17,6 +17,8 @@ export function serializeExpense(e: {
   occurredAt: Date;
   userId?: number | null;
   user?: { id: number; name: string } | null;
+  goalName?: string | null;
+  goalPaymentId?: number | null;
 }) {
   return {
     id: e.id,
@@ -25,6 +27,8 @@ export function serializeExpense(e: {
     user: e.user ?? null,
     amount: e.amount.toNumber(),
     note: e.note,
+    goalName: e.goalName ?? null,
+    goalPaymentId: e.goalPaymentId ?? null,
     createdAt: e.occurredAt,
   };
 }
@@ -91,6 +95,10 @@ export async function deleteExpense(req: Request, res: Response): Promise<void> 
 
   const expense = await prisma.expense.findUnique({ where: { id: expenseId } });
   if (!expense || expense.branchId !== branchId) throw new AppError(404, 'المصروف غير موجود');
+
+  if (expense.goalPaymentId) {
+    throw new AppError(400, 'لا يمكن حذف مصروف مرتبط بدفعة هدف — احذف الدفعة من صفحة الهدف');
+  }
 
   await prisma.expense.delete({ where: { id: expenseId } });
 

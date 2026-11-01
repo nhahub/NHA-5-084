@@ -8,7 +8,6 @@ export function serializeSupplier(s: {
   name: string;
   phone: string | null;
   address: string | null;
-  branchId: number;
   createdAt: Date;
   updatedAt: Date;
 }) {
@@ -17,18 +16,13 @@ export function serializeSupplier(s: {
     name: s.name,
     phone: s.phone,
     address: s.address,
-    branchId: s.branchId,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
   };
 }
 
-export async function listSuppliers(req: Request, res: Response): Promise<void> {
-  const { branchId } = req.query as { branchId?: string };
-  const where = branchId ? { branchId: Number(branchId) } : {};
-
+export async function listSuppliers(_req: Request, res: Response): Promise<void> {
   const suppliers = await prisma.supplier.findMany({
-    where,
     orderBy: { id: 'asc' },
     include: {
       invoices: {
@@ -84,11 +78,7 @@ export async function listSuppliers(req: Request, res: Response): Promise<void> 
 }
 
 export async function createSupplier(req: Request, res: Response): Promise<void> {
-  const { name, phone, address, branchId } = req.body;
-
-  if (!branchId) throw new AppError(400, 'معرف الفرع مطلوب');
-  const branch = await prisma.branch.findUnique({ where: { id: branchId } });
-  if (!branch) throw new AppError(404, 'الفرع غير موجود');
+  const { name, phone, address } = req.body;
 
   const existingPhone = phone
     ? await prisma.supplier.findUnique({ where: { phone } })
@@ -96,7 +86,7 @@ export async function createSupplier(req: Request, res: Response): Promise<void>
   if (existingPhone) throw new AppError(409, 'رقم هاتف المورد مسجل بالفعل');
 
   const supplier = await prisma.supplier.create({
-    data: { name, phone: phone ?? null, address: address ?? null, branchId },
+    data: { name, phone: phone ?? null, address: address ?? null },
   });
 
   getIo().emit('suppliers:updated', {});
@@ -112,7 +102,7 @@ export async function getSupplier(req: Request, res: Response): Promise<void> {
 
 export async function updateSupplier(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
-  const { name, phone, address, branchId } = req.body;
+  const { name, phone, address } = req.body;
 
   const existing = await prisma.supplier.findUnique({ where: { id } });
   if (!existing) throw new AppError(404, 'المورد غير موجود');
@@ -122,18 +112,12 @@ export async function updateSupplier(req: Request, res: Response): Promise<void>
     if (taken) throw new AppError(409, 'رقم الهاتف مسجل بالفعل');
   }
 
-  if (branchId) {
-    const branch = await prisma.branch.findUnique({ where: { id: branchId } });
-    if (!branch) throw new AppError(404, 'الفرع غير موجود');
-  }
-
   const supplier = await prisma.supplier.update({
     where: { id },
     data: {
       ...(name !== undefined ? { name } : {}),
       ...(phone !== undefined ? { phone } : {}),
       ...(address !== undefined ? { address: address ?? null } : {}),
-      ...(branchId !== undefined ? { branchId } : {}),
     },
   });
 

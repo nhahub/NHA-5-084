@@ -199,7 +199,16 @@ export function serializeSale(s: SaleLike) {
         weightGrams: i.weightGrams?.toNumber() ?? null,
         unitPrice: i.unitPrice.toNumber(),
         price: i.total.toNumber(),
-        pricePerGram: i.unitPrice.toNumber(),
+        // سعر الجرام الحقيقي لحظة البيعة: إجمالي السطر ÷ الوزن الخام (يُعرض كما أُدخل)
+        // data قديمًا كان يخزّن unit_price = سعر القطعة كاملًا، فلذلك نحسبه من السعر/الوزن
+        // حتى يصحح العرض للبيعات السابقة والجديدة معًا ولا يعود "سعر الجرام" = قيمة البيعة.
+        pricePerGram:
+          i.itemType && i.itemType !== SilverType.BULLION
+            ? (() => {
+                const grams = i.originalGrams?.toNumber() ?? i.weightGrams?.toNumber() ?? 0;
+                return grams > 0 ? round2(i.total.toNumber() / grams) : i.unitPrice.toNumber();
+              })()
+            : i.unitPrice.toNumber(),
         total: i.total.toNumber(),
         costPerGram: i.costPerGram.toNumber(),
         cost: i.cost.toNumber(),
@@ -240,6 +249,8 @@ interface NormItem {
   refinedGrams: number | null;
   unitPrice: number;
   lineTotal: number;
+  /** تكلفة القطعة وقت البيع — للبيع بالقطعة (وزن صفر) */
+  costPrice: number | null;
   workshopShare: number | null;
   isBullion: boolean;
   bullion?: {
@@ -262,6 +273,11 @@ export async function createSale(req: Request, res: Response): Promise<void> {
       carat?: number | null;
       weightGrams?: number | null;
       unitPrice: number;
+      pricePerGram?: number | null;
+      /** السعر الإجمالي المُدخل يدويًا — إن وُجد لا يُعاد حسابه من الوزن×سعر الجرام */
+      price?: number | null;
+      /** تكلفة القطعة وقت البيع — للبيع بالقطعة (وزن صفر) */
+      costPrice?: number | null;
       workshopShare?: number | null;
       bullion?: { bullionTypeId: number; weightPerBullion: number };
     }>;
@@ -306,8 +322,10 @@ export async function createSale(req: Request, res: Response): Promise<void> {
       if (w <= 0) throw new AppError(400, 'وزن السبيكة غير صالح');
       const original = round3(w * quantity);
       const refined = refineBullion(original);
-      // تُحسب على سعر الجرام غير المقرب ليطابق حساب الواجهة round2(original × g)
-      const lineTotal = round2(unitPriceInput * original);
+      // السعر الإجمالي: المُدخل يدويًا هو المرجع، وإلا يُحسب على سعر الجرام غير المقرب
+      // ليطابق حساب الواجهة round2(original × g)
+      const lineTotal =
+        it.price != null ? round2(Number(it.price)) : round2(unitPriceInput * original);
       total += lineTotal;
 
       const btName = bullionTypeMap.get(Number(it.bullion.bullionTypeId)) ?? 'سبائك';
@@ -329,16 +347,48 @@ export async function createSale(req: Request, res: Response): Promise<void> {
           originalGrams: original,
           refinedGrams: refined,
         },
+        costPrice: null,
       };
     }
 
-    const lineTotal = round2(unitPrice * quantity);
-
-    // صنف موزون بعيار → تحييف؛ بلا عيار → الوزن مُدخل محيَّفًا
+    // صنف فضة موزون — يُخزَّن سعر الجرام الحقيقي لحظة البيع والسطر = سعر الجرام × الوزن الخام
+    // ليطابق حساب الواجهة round2(weight × pricePerGram) في الكارت والسجل بعد الحفظ.
     if (it.itemType) {
       const raw = round3(Number(it.weightGrams ?? 0));
-      if (raw <= 0) throw new AppError(400, `الوزن بالجرام مطلوب للصنف «${it.itemName}»`);
+      if (raw <= 0 && it.costPrice == null) {
+        throw new AppError(400, `الوزن بالجرام مطلوب للصنف «${it.itemName}»`);
+      }
+      if (raw <= 0) {
+        // بيع بالقطعة — وزن صفر، التكلفة صريحة وقت البيع، والإجمالي المُدخل يدويًا هو المرجع
+        const costPrice = round2(Number(it.costPrice));
+        const lineTotal =
+          it.price != null ? round2(Number(it.price)) : round2(unitPrice * quantity);
+        total += lineTotal;
+        return {
+          categoryId: it.categoryId ?? null,
+          itemName: it.itemName,
+          itemType: it.itemType,
+          quantity,
+          carat: null,
+          originalGrams: null,
+          refinedGrams: 0,
+          unitPrice,
+          lineTotal,
+          costPrice,
+          workshopShare: null,
+          isBullion: false,
+        };
+      }
       const refined = it.carat != null ? refineWeight(raw * quantity, Number(it.carat)) : round3(raw * quantity);
+      // سعر الجرام الحقيقي لحظة البيع: من pricePerGram الصريح، وإلا يُشتق من سعر السطر ÷ الوزن الخام
+      const ppgInput = Number(it.pricePerGram ?? 0);
+      const ppg =
+        ppgInput > 0
+          ? round2(ppgInput)
+          : round2(unitPriceInput / (raw * quantity));
+      // السطر = الإجمالي المُدخل يدويًا، وإلا = سعر الجرام × الوزن الخام (يطابق الواجهة)
+      const lineTotal =
+        it.price != null ? round2(Number(it.price)) : round2(ppg * raw * quantity);
       total += lineTotal;
       return {
         categoryId: it.categoryId ?? null,
@@ -346,16 +396,19 @@ export async function createSale(req: Request, res: Response): Promise<void> {
         itemType: it.itemType,
         quantity,
         carat: it.carat != null ? Number(it.carat) : null,
-        originalGrams: it.carat != null ? round3(raw * quantity) : null,
+        originalGrams: round3(raw * quantity),
         refinedGrams: refined,
-        unitPrice,
+        unitPrice: ppg,
         lineTotal,
+        costPrice: null,
         workshopShare: null,
         isBullion: false,
       };
     }
 
-    // عمل ورشة — لا وزن ولا مخزون
+    // عمل ورشة / قطعة بلا وزن — unitPrice = سعر القطعة، والإجمالي المُدخل يدويًا هو المرجع
+    const lineTotal =
+      it.price != null ? round2(Number(it.price)) : round2(unitPrice * quantity);
     total += lineTotal;
     return {
       categoryId: it.categoryId ?? null,
@@ -367,6 +420,7 @@ export async function createSale(req: Request, res: Response): Promise<void> {
       refinedGrams: null,
       unitPrice,
       lineTotal,
+      costPrice: null,
       workshopShare: it.workshopShare != null ? round2(Number(it.workshopShare)) : null,
       isBullion: false,
     };
@@ -407,14 +461,18 @@ export async function createSale(req: Request, res: Response): Promise<void> {
     });
 
     for (const n of normalized) {
-      // snapshot التكلفة اللحظية من متوسط النوع
+      // snapshot التكلفة اللحظية من متوسط النوع — ما عدا بيع القطعة حيث التكلفة صريحة
       const avg = n.itemType ? await getAvgCostByType(tx, branchId, n.itemType) : 0;
       const costPerGram = round2(avg);
       const refined = n.refinedGrams ?? 0;
       let cost = 0;
       let profit = 0;
 
-      if (n.isBullion || n.itemType) {
+      if (n.costPrice != null && refined <= 0) {
+        // بيع بالقطعة — التكلفة المدخلة وقت البيع، الربح ضمن نوع الصنف
+        cost = n.costPrice;
+        profit = round2(n.lineTotal - cost);
+      } else if (n.isBullion || n.itemType) {
         cost = round2(refined * avg);
         profit = round2(n.lineTotal - cost);
       } else {
@@ -478,6 +536,7 @@ export async function createSale(req: Request, res: Response): Promise<void> {
           branchId,
           type: n.itemType,
           deltaGrams: -n.refinedGrams,
+          ...(n.carat != null ? { carat: n.carat } : {}),
           reason: 'SALE',
           docType: 'SALE',
           docId: created.id,
@@ -574,6 +633,10 @@ interface EditInputItem {
   weightGrams?: number;
   pricePerGram?: number;
   price?: number;
+  costPrice?: number | null;
+  quantity?: number;
+  /** بيانات السبيكة — عند إرسالها يُعالج السطر كسبيكة (وإن كان سابقًا غير سبيكة يُحوَّل) */
+  bullion?: { bullionTypeId: number; weightPerBullion: number } | null;
   workshopShare?: number | null;
 }
 
@@ -612,11 +675,117 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
     for (const r of requested) {
       const isExistingRow = r.id != null && existing.has(r.id);
       const oldRow = isExistingRow ? existing.get(r.id as number)! : null;
-      // النوع: يُأخذ من الواجهة إن وُجد، وإلا من السجل الموجود (لتحديثات الأصناف المترجَّحة)
+
+      // ── سبيكة: تُدار حصرًا عبر مخزون السبائك (branch_bullions) لا عبر رصيد الفضة ──
+      if (r.bullion != null || r.itemType === SilverType.BULLION) {
+        if (!r.bullion) throw new AppError(400, 'بيانات السبيكة مطلوبة');
+        const bullionTypeId = Number(r.bullion.bullionTypeId);
+        if (!Number.isInteger(bullionTypeId) || bullionTypeId <= 0) throw new AppError(400, 'نوع السبيكة غير صالح');
+        const w = round3(Number(r.bullion.weightPerBullion));
+        if (w <= 0) throw new AppError(400, 'وزن السبيكة غير صالح');
+        const qty = Math.trunc(Number(r.quantity ?? 1));
+        if (!Number.isInteger(qty) || qty <= 0) throw new AppError(400, 'عدد السبائك غير صالح');
+
+        const bt = await tx.bullionType.findUnique({ where: { id: bullionTypeId } });
+        if (!bt) throw new AppError(400, 'نوع السبيكة غير موجود');
+        const itemName = `سبائك ${bt.name} (${w}جم)`;
+        const original = round3(w * qty);
+        const refined = refineBullion(original);
+        const ppg = r.pricePerGram != null ? round2(Number(r.pricePerGram)) : 0;
+        // السعر الإجمالي المُدخل يدويًا هو المرجع، وإلا = سعر الجرام × الوزن الخام
+        const lineTotal = r.price != null ? round2(Number(r.price)) : round2(ppg * original);
+        total = round2(total + lineTotal);
+        const avg = await getAvgCostByType(tx, branchId, SilverType.BULLION);
+        const cost = round2(refined * avg);
+        const profit = round2(lineTotal - cost);
+
+        // استعادة الرصيد القديم قبل الخصم الجديد (بقاءً سبيكة أو تحويلًا إليها)
+        if (isExistingRow && oldRow!.bullionLine) {
+          const bl = oldRow!.bullionLine;
+          const stock = await tx.branchBullion.findFirst({
+            where: { branchId, bullionTypeId: bl.bullionTypeId, weightPerBullion: bl.weightPerBullion },
+          });
+          if (stock) await tx.branchBullion.update({ where: { id: stock.id }, data: { count: { increment: bl.count } } });
+        } else if (isExistingRow && oldRow!.itemType && oldRow!.itemType !== SilverType.BULLION && oldRow!.weightGrams) {
+          // تحويل من فضة إلى سبيكة: إعادة الوزن المحيَّف القديم للفضة
+          changedSilver.add(oldRow!.itemType);
+          await moveSilver(tx, {
+            branchId,
+            type: oldRow!.itemType,
+            deltaGrams: oldRow!.weightGrams.toNumber(),
+            reason: 'SALE_RETURN',
+            docType: 'SALE',
+            docId: saleId,
+            userId: req.user!.id,
+            note: `تحويل صنف إلى سبيكة ببيع #${saleId} — ${oldRow!.itemName}`,
+          });
+        }
+
+        // خصم العدد الجديد ذرّيًا مع فحص الكفاية
+        const dec = await tx.branchBullion.updateMany({
+          where: { branchId, bullionTypeId, weightPerBullion: new Prisma.Decimal(w), count: { gte: qty } },
+          data: { count: { decrement: qty } },
+        });
+        if (dec.count !== 1) throw new AppError(400, 'لا يوجد عدد كافٍ من السبائك في مخزون الفرع');
+
+        const bullionData = {
+          bullionTypeId,
+          weightPerBullion: new Prisma.Decimal(w),
+          count: qty,
+          originalGrams: new Prisma.Decimal(original),
+          refinedGrams: new Prisma.Decimal(refined),
+        };
+        if (isExistingRow) {
+          await tx.saleItem.update({
+            where: { id: r.id as number },
+            data: {
+              categoryId: r.categoryId ?? oldRow!.categoryId,
+              itemName,
+              itemType: SilverType.BULLION,
+              quantity: qty,
+              carat: new Prisma.Decimal(999),
+              originalGrams: new Prisma.Decimal(original),
+              weightGrams: new Prisma.Decimal(refined),
+              unitPrice: new Prisma.Decimal(ppg),
+              total: new Prisma.Decimal(lineTotal),
+              cost: new Prisma.Decimal(cost),
+              profit: new Prisma.Decimal(isReserved ? 0 : profit),
+              workshopShare: null,
+            },
+          });
+          await tx.bullionLine.deleteMany({ where: { saleItemId: r.id as number } });
+          await tx.bullionLine.create({ data: { saleItemId: r.id as number, ...bullionData } });
+          existing.delete(r.id as number);
+        } else {
+          const created = await tx.saleItem.create({
+            data: {
+              saleId,
+              branchId,
+              categoryId: r.categoryId ?? null,
+              itemName,
+              itemType: SilverType.BULLION,
+              quantity: qty,
+              carat: new Prisma.Decimal(999),
+              originalGrams: new Prisma.Decimal(original),
+              weightGrams: new Prisma.Decimal(refined),
+              unitPrice: new Prisma.Decimal(ppg),
+              total: new Prisma.Decimal(lineTotal),
+              cost: new Prisma.Decimal(cost),
+              profit: new Prisma.Decimal(isReserved ? 0 : profit),
+              workshopShare: null,
+            },
+          });
+          await tx.bullionLine.create({ data: { saleItemId: created.id, ...bullionData } });
+        }
+        changedBullion = true;
+        continue;
+      }
+
+      // النوع: معزول عن السبائك — لا يُمرَّر BULLION إلى رصيد الفضة أبدًا
       const itemType = r.itemType != null
         ? r.itemType
         : isExistingRow
-          ? (oldRow!.itemType ?? null)
+          ? (oldRow!.itemType === SilverType.BULLION ? null : oldRow!.itemType ?? null)
           : null;
       const carat = r.carat != null ? Number(r.carat) : null;
       // الوزن الخام: الواجهة ترسل originalGrams (قبل التحييف) — إن لم يُرسل نستخدم weightGrams كخام
@@ -625,16 +794,36 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
         ? (carat != null ? refineWeight(raw, carat) : round3(raw))
         : 0;
       const unitPrice = round2(Number(r.pricePerGram ?? r.price ?? 0));
-      const lineTotal = itemType && raw > 0 ? round2(unitPrice * raw) : round2(Number(r.price ?? 0));
+      // السعر الإجمالي المُدخل يدويًا هو المرجع، وإلا يُحسب من الوزن × سعر الجرام
+      const lineTotal = itemType && raw > 0
+        ? (r.price != null ? round2(Number(r.price)) : round2(unitPrice * raw))
+        : round2(Number(r.price ?? 0));
       total = round2(total + lineTotal);
 
       const avg = itemType ? await getAvgCostByType(tx, branchId, itemType) : 0;
-      const cost = itemType ? round2((refined || 0) * avg) : 0;
+      // البيع بالقطعة (itemType + وزن صفر): التكلفة تُحفظ كتكلفة وقت البيع (costPrice)
+      const isPiece = itemType && raw <= 0;
+      const cost = isPiece
+        ? round2(Number(r.costPrice ?? (isExistingRow ? (oldRow!.cost?.toNumber() ?? 0) : 0)))
+        : itemType
+          ? round2((refined || 0) * avg)
+          : 0;
       const profit = itemType ? round2(lineTotal - cost) : round2(Math.max(0, lineTotal - (r.workshopShare ?? 0)));
 
       if (isExistingRow) {
         const old = oldRow!;
-        const oldRefined = old.weightGrams?.toNumber() ?? 0;
+        let oldRefined = old.weightGrams?.toNumber() ?? 0;
+        // تحويل من سبيكة إلى نوع آخر: استعادة العدد للمخزون وحذف سطر السبيكة بلا أي حركة فضة
+        if (old.bullionLine) {
+          changedBullion = true;
+          const bl = old.bullionLine;
+          const stock = await tx.branchBullion.findFirst({
+            where: { branchId, bullionTypeId: bl.bullionTypeId, weightPerBullion: bl.weightPerBullion },
+          });
+          if (stock) await tx.branchBullion.update({ where: { id: stock.id }, data: { count: { increment: bl.count } } });
+          await tx.bullionLine.deleteMany({ where: { saleItemId: old.id } });
+          oldRefined = 0;
+        }
         const isWeighted = itemType != null;
         const newRefined = isWeighted ? refined : 0;
         await tx.saleItem.update({
@@ -644,7 +833,7 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
             itemName: old.itemName,
             itemType,
             carat: carat != null ? new Prisma.Decimal(carat) : null,
-            originalGrams: isWeighted && carat != null && raw > 0 ? new Prisma.Decimal(raw) : old.originalGrams,
+            originalGrams: isWeighted && raw > 0 ? new Prisma.Decimal(raw) : null,
             weightGrams: newRefined > 0 ? new Prisma.Decimal(newRefined) : null,
             unitPrice: new Prisma.Decimal(isWeighted ? round2(unitPrice) : round2(Number(r.price ?? 0))),
             total: new Prisma.Decimal(lineTotal),
@@ -661,6 +850,7 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
             branchId,
             type: itemType,
             deltaGrams: delta,
+            ...(carat != null ? { carat } : {}),
             reason: 'SALE',
             docType: 'SALE',
             docId: saleId,
@@ -688,7 +878,7 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
             itemType: effectiveType,
             quantity: 1,
             carat: carat != null ? new Prisma.Decimal(carat) : null,
-            originalGrams: effectiveType && carat != null && raw > 0 ? new Prisma.Decimal(raw) : null,
+            originalGrams: effectiveType && raw > 0 ? new Prisma.Decimal(raw) : null,
             weightGrams: refined > 0 ? new Prisma.Decimal(refined) : null,
             unitPrice: new Prisma.Decimal(unitPrice),
             total: new Prisma.Decimal(lineTotal),
@@ -703,6 +893,7 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
             branchId,
             type: effectiveType,
             deltaGrams: -refined,
+            ...(carat != null ? { carat } : {}),
             reason: 'SALE',
             docType: 'SALE',
             docId: saleId,
@@ -733,6 +924,7 @@ export async function updateSale(req: Request, res: Response): Promise<void> {
           branchId,
           type: old.itemType,
           deltaGrams: old.weightGrams.toNumber(),
+          ...(old.carat != null ? { carat: old.carat.toNumber() } : {}),
           reason: 'SALE_RETURN',
           docType: 'SALE',
           docId: saleId,
@@ -912,6 +1104,7 @@ async function restoreItemStock(
       branchId,
       type: item.itemType,
       deltaGrams: item.weightGrams.toNumber(),
+      ...(item.carat != null ? { carat: item.carat.toNumber() } : {}),
       reason: 'SALE_RETURN',
       docType: 'SALE',
       docId: saleId,

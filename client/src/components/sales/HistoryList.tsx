@@ -237,7 +237,7 @@ export const HistoryList = memo(function HistoryList({
                         {it.category.categoryType === "BULLION"
                           ? `${it.bullionCount} × ${fmt(it.weightPerBullion ?? 0)} جم = ${fmt(it.originalGrams ?? it.weightGrams)} جم خام`
                           : it.weightGrams > 0
-                            ? `${fmt(it.weightGrams)} جم × ${fmt(it.pricePerGram)}`
+                            ? `${fmt(it.originalGrams ?? it.weightGrams)} جم × ${fmt(it.pricePerGram)}`
                             : ""}
                       </span>
                       <span

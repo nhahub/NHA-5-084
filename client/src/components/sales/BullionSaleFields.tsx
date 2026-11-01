@@ -12,6 +12,8 @@ export function BullionSaleFields({
   setCount,
   ppg,
   setPpg,
+  price,
+  setPrice,
 }: {
   stock: BullionStockItem[];
   pick: string;
@@ -20,6 +22,8 @@ export function BullionSaleFields({
   setCount: (v: string) => void;
   ppg: string;
   setPpg: (v: string) => void;
+  price: string;
+  setPrice: (v: string) => void;
 }) {
   const picked = stock.find((s) => String(s.id) === pick) ?? null;
   const c = num(count);
@@ -27,7 +31,9 @@ export function BullionSaleFields({
   const original =
     picked && valid(c) ? round3(c * picked.weightPerBullion) : null;
   const refined = original != null ? round3((original / 925) * 999) : null;
-  const totalPrice = original != null && valid(g) ? round2(original * g) : null;
+  const autoTotal = original != null && valid(g) ? round2(original * g) : null;
+  const typed = num(price);
+  const totalPrice = valid(typed) ? round2(typed) : autoTotal;
   const totalRefined = stock.reduce((a, s) => a + s.refinedGrams, 0);
 
   return (
@@ -112,6 +118,31 @@ export function BullionSaleFields({
                 onChange={(e) => setPpg(e.target.value)}
               />
             </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="bt" className={labelCls}>
+              الإجمالي (يمكن تعديله يدويًا)
+            </label>
+            <input
+              id="bt"
+              dir="ltr"
+              type="number"
+              inputMode="decimal"
+              min={0}
+              step="0.01"
+              className={inputCls}
+              placeholder={
+                autoTotal != null ? `${fmt(autoTotal)} · تلقائي` : "0.00"
+              }
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+            />
+            {autoTotal != null && (
+              <p className="text-[11px] text-muted-foreground">
+                الحساب التلقائي: {fmt(autoTotal)} ج (اتركه فارغًا لاستخدامه)
+              </p>
+            )}
           </div>
 
           {original != null && (

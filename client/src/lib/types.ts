@@ -37,6 +37,7 @@ export interface BullionType {
 export interface Branch {
   id: number
   name: string
+  branchOrder?: number
   silver: Silver | null
   avgSilverPrice?: number | null
 }
@@ -257,6 +258,7 @@ export interface ScrapPurchaseItem {
   name: string | null
   weightGrams: number
   carat: number
+  categoryId?: number | null
   pricePerGram: number
   refinedWeightGrams: number
   price: number
@@ -316,6 +318,7 @@ export const EXPENSE_CATEGORIES = [
   'POLISHING',
   'DAILY',
   'OTHER',
+  'GOAL',
 ] as const
 export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number]
 export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
@@ -326,6 +329,7 @@ export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
   POLISHING: 'أدوات تلميع',
   DAILY: 'يومية',
   OTHER: 'أخرى',
+  GOAL: 'هدف',
 }
 
 export interface Expense {
@@ -335,6 +339,8 @@ export interface Expense {
   category: ExpenseCategory
   amount: number
   note: string | null
+  goalName: string | null
+  goalPaymentId: number | null
   createdAt: string
 }
 
@@ -442,7 +448,6 @@ export interface Supplier {
   name: string
   phone: string | null
   address: string | null
-  branchId: number
   invoiceCount: number
   balance: number
   remainingByMethod: Partial<Record<SupplierPaymentMethod, number>>
@@ -456,6 +461,9 @@ export interface SupplierInvoiceItem {
   systemType: { id: number; name: string; slug: string } | null
   silverType?: SilverSource
   weightGrams: number
+  carat?: number | null
+  categoryId?: number | null
+  refinedWeightGrams?: number | null
   pricePerGram: number
   price: number
 }
@@ -471,11 +479,22 @@ export interface SupplierInvoiceTerm {
   silverPricePerGram: number | null
 }
 
+export interface SupplierInvoiceSilverLine {
+  id: number
+  silverType: SilverSource
+  categoryId: number | null
+  carat: number | null
+  weightGrams: number
+  refinedWeightGrams: number
+  category?: { id: number; name: string } | null
+}
+
 export interface SupplierPayment {
   id: number
   method: SupplierPaymentMethod
   amount: number
   silverType: SilverSource | null
+  silverLines: SupplierInvoiceSilverLine[]
   usdRate: number | null
   silverPricePerGram: number | null
   egpValue: number
@@ -492,6 +511,7 @@ export interface SupplierInvoiceAdvance {
   method: SupplierPaymentMethod
   amount: number
   silverType: SilverSource | null
+  silverLines: SupplierInvoiceSilverLine[]
   usdRate: number | null
   silverPricePerGram: number | null
   egpValue: number
@@ -538,6 +558,7 @@ export type SilverLogReason =
   | 'BULLION_ADD'
   | 'BULLION_TRANSFER_OUT'
   | 'BULLION_TRANSFER_IN'
+  | 'ALLOCATE'
 
 export const SILVER_LOG_REASON_LABELS: Record<SilverLogReason, string> = {
   MANUAL: 'تعديل يدوي',
@@ -551,6 +572,7 @@ export const SILVER_LOG_REASON_LABELS: Record<SilverLogReason, string> = {
   BULLION_ADD: 'إضافة سبائك',
   BULLION_TRANSFER_OUT: 'تحويل سبائك خارج',
   BULLION_TRANSFER_IN: 'تحويل سبائك وارد',
+  ALLOCATE: 'توزيع بدون عيار',
 }
 
 export interface ConvertSilverInput {
@@ -565,6 +587,10 @@ export interface SilverLog {
   branchId: number
   type: SilverSource
   deltaGrams: number
+  carat?: number | null
+  categoryId?: number | null
+  refinedWeightGrams?: number | null
+  pricePerGram?: number | null
   reason: SilverLogReason
   note: string | null
   userId: number | null
@@ -623,3 +649,154 @@ export type SaleItemInput =
       count: number
       pricePerGram: number
     }
+
+export interface GoalLastPayment {
+  id: number
+  amount: number
+  paidAt: string
+  isLate: boolean
+  lateDays: number
+  note: string | null
+}
+
+export type GoalStatus = 'ACTIVE' | 'COMPLETED' | 'ARCHIVED'
+
+export type GoalClassification = 'ongoing' | 'late_now' | 'completed_ontime' | 'completed_late'
+
+export interface GoalType {
+  id: number
+  name: string
+  createdAt: string
+}
+
+export interface BranchGoal {
+  id: number
+  branchId: number
+  goalTypeId: number | null
+  name: string
+  targetAmount: number
+  funded: number
+  remaining: number
+  percentage: number
+  isMonthly: boolean
+  dayOfMonth: number | null
+  deadline: string | null
+  cycleNo: number
+  cycleStart: string
+  cycleEnd: string
+  status: GoalStatus
+  deadlineDoneAt: string | null
+  createdAt: string
+  updatedAt: string
+  lastPayment: GoalLastPayment | null
+  classification: GoalClassification
+  dueDate: string
+  isLateNow: boolean
+  lateDays: number
+  completedOnTime: boolean | null
+  completionMonth: string | null
+}
+
+export interface GoalPayment {
+  id: number
+  goalId: number
+  cycleNo: number
+  amount: number
+  note: string | null
+  userId: number | null
+  paidAt: string
+  isLate: boolean
+  lateDays: number
+}
+
+export interface GoalHistoryRow {
+  id: number
+  goalId: number
+  cycleNo: number
+  goalName: string
+  startedAt: string
+  completedAt: string
+  amount: number
+  wasLate: boolean
+  lateDays: number
+}// ═══════════════ الوزن الافتتاحي الشهري (إجمالي الفضة في النظام) ═══════════════
+
+
+export type MonthlyOpeningType = 'MEN' | 'WOMEN' | 'SCRAP' | 'BULLION'
+
+export const MONTHLY_OPENING_TYPE_LABELS: Record<MonthlyOpeningType, string> = {
+  MEN: 'رجالي',
+  WOMEN: 'حريمي',
+  SCRAP: 'كسر',
+  BULLION: 'سبائك',
+}
+
+export const MONTHLY_OPENING_REASON_LABELS: Record<string, string> = {
+  SALE: 'بيع',
+  SALE_RETURN: 'مرتجع بيع',
+  SCRAP_IN: 'شراء كسر',
+  DELIVERY_OUT: 'تسليم كسر',
+  SUPPLIER_INVOICE_IN: 'فاتورة مورد',
+  SUPPLIER_PAYMENT_OUT: 'دفعة مورد بالفضة',
+  TRANSFER_IN: 'تحويل وارد',
+  TRANSFER_OUT: 'تحويل خارج',
+  CONVERSION_IN: 'تحويل كسر وارد',
+  CONVERSION_OUT: 'تحويل كسر خارج',
+  MANUAL: 'تعديل يدوي',
+  ALLOCATE: 'توزيع بدون عيار',
+  BULLION_PURCHASE: 'شراء سبائك',
+  BULLION_SALE: 'بيع سبائك',
+}
+
+export interface MonthlyOpeningLogRow {
+  id: string
+  at: string
+  branchId: number
+  branchName: string
+  type: MonthlyOpeningType
+  reason: string
+  deltaGrams: number
+  note: string | null
+  userName: string | null
+  carat: number | null
+  count: number | null
+  weightPerBullion: number | null
+}
+
+export interface MonthlyOpeningReport {
+  month: { year: number; month: number; key: string }
+  asOf: string
+  opening: {
+    grams: number
+    silverGrams: number
+    bullionGrams: number
+    capturedAt: string | null
+    recordedGrams: number | null
+    reconciled: boolean
+  }
+  current: { grams: number; silverGrams: number; bullionGrams: number }
+  change: { grams: number; percent: number | null }
+  totals: { inGrams: number; outGrams: number; movements: number }
+  byType: Array<{
+    type: MonthlyOpeningType
+    openingGrams: number
+    currentGrams: number
+    changeGrams: number
+  }>
+  byBranch: Array<{
+    branchId: number
+    branchName: string
+    openingGrams: number
+    currentGrams: number
+    changeGrams: number
+  }>
+  movements: MonthlyOpeningLogRow[]
+  pagination: Pagination
+  months: Array<{
+    year: number
+    month: number
+    key: string
+    openingGrams: number
+    capturedAt: string | null
+  }>
+}
