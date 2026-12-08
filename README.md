@@ -134,7 +134,5 @@ At the **DE-20** milestone, the team delivered:
 
 ---
 
-## 👥 Team & Acknowledgments
 
-Developed as part of the **Digital Egypt Pioneers Initiative (DEPI) — Data Engineering Track**.
 * `[Add Team Member Names & Roles here]`
