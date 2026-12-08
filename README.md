@@ -134,5 +134,3 @@ At the **DE-20** milestone, the team delivered:
 
 ---
 
-
-* `[Add Team Member Names & Roles here]`
